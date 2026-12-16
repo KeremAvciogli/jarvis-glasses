@@ -15,7 +15,7 @@ on:
 jobs:
   build-ipa:
     name: Build KeremMeta.ipa
-    runs-on: macos-15
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
