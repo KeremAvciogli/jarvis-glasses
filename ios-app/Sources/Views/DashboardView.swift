@@ -16,7 +16,8 @@ struct DashboardView: View {
                     simulationModeCard
                     actionButtonsSection
                     liveActivityBanner
-                    manualCommandBar
+                    writtenCommandTestCard
+                    lastDiagnosticCard
                     conversationFeedSection
                 }
                 .padding(.horizontal, 16)
@@ -153,7 +154,6 @@ struct DashboardView: View {
                 Circle()
                     .fill(bleIndicatorColor)
                     .frame(width: 12, height: 12)
-                    .shadow(color: bleIndicatorColor.opacity(0.7), radius: 5)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(connectionHeadline)
@@ -221,7 +221,7 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: - Virtual Glasses Simulation Mode (Donanım Olmadan Test)
+    // MARK: - Virtual Glasses Simulation Mode
 
     private var simulationModeCard: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -236,7 +236,7 @@ struct DashboardView: View {
                         Text("Sanal Gözlük Modu (Simülasyon)")
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(.white)
-                        Text("ESP32 olmadan BLE 0x01 / 0x10 ve Jarvis_Router akışını test et")
+                        Text("Açıkken BLE taraması durur; ESP32 olmadan test edilir")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
@@ -251,7 +251,7 @@ struct DashboardView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: coordinator.speechManager.isListening ? "stop.fill" : "waveform.circle.fill")
-                            Text(coordinator.speechManager.isListening ? "Dinlemeyi Bitir" : "Sanal Hey Jarvis (0x01)")
+                            Text(coordinator.speechManager.isListening ? "Bitir & Çalıştır" : "Sanal Hey Jarvis (0x01)")
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
                         }
@@ -299,14 +299,16 @@ struct DashboardView: View {
                 HStack(spacing: 8) {
                     Image(systemName: coordinator.speechManager.isListening ? "stop.circle.fill" : "mic.fill")
                         .font(.headline)
-                    Text(coordinator.speechManager.isListening ? "Dinlemeyi Bitir" : "Hey Jarvis Test")
+                    Text(coordinator.speechManager.isListening ? "Dinlemeyi Bitir ve Çalıştır" : "Hey Jarvis Test")
                         .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
                 .background(
                     RoundedRectangle(cornerRadius: 14)
-                        .fill(coordinator.speechManager.isListening ? Color.red.opacity(0.85) : Color.cyan)
+                        .fill(coordinator.speechManager.isListening ? Color.red.opacity(0.9) : Color.cyan)
                 )
                 .foregroundColor(coordinator.speechManager.isListening ? .white : .black)
             }
@@ -322,14 +324,8 @@ struct DashboardView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
-                .background(
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(Color.white.opacity(0.12))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14)
-                        .stroke(Color.cyan.opacity(0.45), lineWidth: 1)
-                )
+                .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.12)))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.cyan.opacity(0.45), lineWidth: 1))
                 .foregroundColor(.white)
             }
             .disabled(coordinator.isProcessingCommand)
@@ -341,18 +337,30 @@ struct DashboardView: View {
     @ViewBuilder
     private var liveActivityBanner: some View {
         if coordinator.speechManager.isListening {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "waveform")
                         .foregroundColor(.cyan)
-                    Text("Türkçe Komut Dinleniyor (tr-TR)...")
+                    Text("Türkçe Komut Dinleniyor (1.5sn sessizlik / 8sn max)...")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(.cyan)
                     Spacer()
                 }
+
                 Text(coordinator.speechManager.liveTranscript.isEmpty ? "Konuşmanız bekleniyor..." : coordinator.speechManager.liveTranscript)
                     .font(.body)
                     .foregroundColor(.white)
+
+                Button {
+                    coordinator.finishListeningAndRun()
+                } label: {
+                    Label("Dinlemeyi Bitir ve Çalıştır", systemImage: "play.fill")
+                        .font(.caption.bold())
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.red.opacity(0.85)))
+                        .foregroundColor(.white)
+                }
             }
             .padding(14)
             .background(RoundedRectangle(cornerRadius: 14).fill(Color.cyan.opacity(0.12)))
@@ -378,34 +386,99 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: - Quick Text Input
+    // MARK: - Written Command Test Row
 
-    private var manualCommandBar: some View {
-        HStack(spacing: 8) {
-            TextField("Komut yazın (ör. Claude kullanarak özetle)...", text: $manualCommandText)
-                .textFieldStyle(.plain)
-                .font(.subheadline)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 12).fill(cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(borderColor, lineWidth: 1))
-                .onSubmit { sendManualCommand() }
+    private var writtenCommandTestCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Yazılı Komut Testi")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+                .textCase(.uppercase)
 
-            Button(action: sendManualCommand) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.title2)
-                    .foregroundColor(manualCommandText.trimmingCharacters(in: .whitespaces).isEmpty ? .gray : .cyan)
+            HStack(spacing: 8) {
+                TextField("ör. spotifyda tarkan aç", text: $manualCommandText)
+                    .textFieldStyle(.plain)
+                    .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.5)))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(borderColor, lineWidth: 1))
+                    .onSubmit { sendManualCommand() }
+
+                Button(action: sendManualCommand) {
+                    Text("Gönder")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(manualCommandText.trimmingCharacters(in: .whitespaces).isEmpty ? Color.white.opacity(0.08) : Color.cyan)
+                        )
+                        .foregroundColor(manualCommandText.trimmingCharacters(in: .whitespaces).isEmpty ? .gray : .black)
+                }
+                .disabled(manualCommandText.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            .disabled(manualCommandText.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16).fill(cardBackground))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(borderColor, lineWidth: 1))
+    }
+
+    // MARK: - Last Operation Diagnostic Card
+
+    @ViewBuilder
+    private var lastDiagnosticCard: some View {
+        if let diag = coordinator.lastDiagnostic {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(systemName: diag.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundColor(diag.succeeded ? .green : .orange)
+                    Text("Son İşlem Teşhisi")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    Text(diag.succeeded ? "Başarılı" : "Hata")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(diag.succeeded ? Color.green.opacity(0.22) : Color.orange.opacity(0.22)))
+                        .foregroundColor(diag.succeeded ? .green : .orange)
+                }
+
+                diagnosticRow(label: "Metin", value: diag.inputText)
+                diagnosticRow(label: "Hedef / Query", value: "\(diag.detectedTargetApp) • \(diag.detectedQuery)")
+                diagnosticRow(label: "URL", value: diag.openedURL)
+                diagnosticRow(label: "Sonuç", value: diag.statusDetail)
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.09)))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(diag.succeeded ? Color.green.opacity(0.35) : Color.orange.opacity(0.45), lineWidth: 1)
+            )
         }
     }
 
-    // MARK: - Live Command / Response Feed
+    private func diagnosticRow(label: String, value: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text("\(label):")
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(.secondary)
+                .frame(width: 78, alignment: .leading)
+            Text(value)
+                .font(.caption2.monospaced())
+                .foregroundColor(.white)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: - Live Command / Response Feed (Max 30 entries)
 
     private var conversationFeedSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Canlı Komut & Yanıt Akışı")
+                Text("Canlı Akış (Son \(coordinator.entries.count)/30)")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.secondary)
                     .textCase(.uppercase)

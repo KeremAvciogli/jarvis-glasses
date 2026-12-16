@@ -8,7 +8,7 @@ final class SpeechManager: NSObject, ObservableObject {
     @Published private(set) var isListening: Bool = false
     @Published private(set) var isSpeaking: Bool = false
     @Published private(set) var liveTranscript: String = ""
-    @Published private(set) var activeAudioRoute: String = "Varsayılan"
+    @Published private(set) var activeAudioRoute: String = "iPhone Mikrofon"
     @Published private(set) var microphoneAuthorized: Bool = false
     @Published private(set) var speechAuthorized: Bool = false
 
@@ -22,7 +22,10 @@ final class SpeechManager: NSObject, ObservableObject {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var silenceTimer: Task<Void, Never>?
+    private var hardTimeoutTimer: Task<Void, Never>?
     private var hasDeliveredTranscript = false
+    private var latestRawTranscript: String = ""
+    private var lastTranscriptUIUpdate: Date = .distantPast
 
     private let preferredBluetoothName = "Kerem_Meta"
 
@@ -55,81 +58,105 @@ final class SpeechManager: NSObject, ObservableObject {
         speechAuthorized = (speechStatus == .authorized)
     }
 
-    // MARK: - Audio Session Routing (Prioritize Kerem_Meta Headset/Mic)
+    // MARK: - Audio Session Configuration (Off Main Thread)
 
-    func configureAudioSession() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(
-            .playAndRecord,
-            mode: .voiceChat,
-            options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
-        )
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
+    private func configureAudioSessionAsync() async throws -> String {
+        let preferredName = preferredBluetoothName
+        return try await Task.detached(priority: .userInitiated) {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(
+                .playAndRecord,
+                mode: .measurement,
+                options: [.defaultToSpeaker, .allowBluetooth]
+            )
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
 
-        // Prioritize Kerem_Meta Bluetooth HFP input if connected, else any Bluetooth HFP input
-        if let inputs = session.availableInputs {
-            if let keremInput = inputs.first(where: {
-                $0.portType == .bluetoothHFP && $0.portName.localizedCaseInsensitiveContains(preferredBluetoothName)
-            }) {
-                try? session.setPreferredInput(keremInput)
-            } else if let anyBT = inputs.first(where: { $0.portType == .bluetoothHFP }) {
-                try? session.setPreferredInput(anyBT)
-            }
-        }
-
-        let currentInputs = session.currentRoute.inputs.map(\.portName).joined(separator: ", ")
-        let currentOutputs = session.currentRoute.outputs.map(\.portName).joined(separator: ", ")
-        activeAudioRoute = currentInputs.isEmpty ? currentOutputs : "\(currentInputs) / \(currentOutputs)"
-    }
-
-    // MARK: - Speech Recognition (tr-TR)
-
-    func startListening() {
-        refreshPermissions()
-        guard microphoneAuthorized && speechAuthorized else {
-            Task {
-                await requestPermissions()
-                if microphoneAuthorized && speechAuthorized {
-                    self.beginRecognitionSession()
+            // Bluetooth kulaklık varsa öncelik ver; yoksa iPhone'un kendi mikrofonuyla devam et
+            if let inputs = session.availableInputs {
+                if let keremInput = inputs.first(where: {
+                    $0.portType == .bluetoothHFP && $0.portName.localizedCaseInsensitiveContains(preferredName)
+                }) {
+                    try? session.setPreferredInput(keremInput)
+                } else if let anyBT = inputs.first(where: { $0.portType == .bluetoothHFP }) {
+                    try? session.setPreferredInput(anyBT)
                 } else {
-                    self.onError?("Mikrofon veya Türkçe konuşma tanıma izni verilmedi.")
+                    try? session.setPreferredInput(nil)
                 }
             }
-            return
-        }
-        beginRecognitionSession()
+
+            let inPorts = session.currentRoute.inputs.map(\.portName).joined(separator: ", ")
+            let outPorts = session.currentRoute.outputs.map(\.portName).joined(separator: ", ")
+            if inPorts.isEmpty && outPorts.isEmpty {
+                return "iPhone Mikrofon"
+            }
+            return inPorts.isEmpty ? outPorts : "\(inPorts) / \(outPorts)"
+        }.value
     }
 
-    private func beginRecognitionSession() {
-        if synthesizer.isSpeaking {
+    // MARK: - Speech Recognition (tr-TR, 1.5s silence + 8s hard timeout)
+
+    func startListening() {
+        // Aktif TTS konuşması varsa ses oturumu çakışmaması için anında durdur
+        let wasSpeaking = synthesizer.isSpeaking
+        if wasSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
+            isSpeaking = false
         }
 
+        Task {
+            refreshPermissions()
+            if !microphoneAuthorized || !speechAuthorized {
+                await requestPermissions()
+            }
+            guard microphoneAuthorized && speechAuthorized else {
+                onError?("Mikrofon veya Türkçe Konuşma Tanıma izni verilmedi. Lütfen Ayarlar'dan izin verin.")
+                return
+            }
+
+            if wasSpeaking {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+            await beginRecognitionSession()
+        }
+    }
+
+    private func beginRecognitionSession() async {
         stopListening(deliverIfNonEmpty: false)
 
-        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
-            onError?("Türkçe konuşma tanıma servisi şu anda kullanılamıyor.")
+        guard let recognizer = speechRecognizer else {
+            onError?("Türkçe (tr-TR) konuşma tanıyıcı oluşturulamadı.")
+            return
+        }
+        guard recognizer.isAvailable else {
+            onError?("Türkçe konuşma tanıma servisi şu anda kullanılamıyor (internet veya Siri/Dikte kontrol edin).")
             return
         }
 
         do {
-            try configureAudioSession()
+            let route = try await configureAudioSessionAsync()
+            activeAudioRoute = route
         } catch {
-            onError?("Ses oturumu başlatılamadı: \(error.localizedDescription)")
+            onError?("AVAudioSession başlatılamadı: \(error.localizedDescription)")
             return
         }
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = false
-        }
+        request.taskHint = .dictation
         self.recognitionRequest = request
         self.liveTranscript = ""
+        self.latestRawTranscript = ""
         self.hasDeliveredTranscript = false
+        self.lastTranscriptUIUpdate = .distantPast
 
         let inputNode = audioEngine.inputNode
         let recordingFormat = inputNode.outputFormat(forBus: 0)
+        guard recordingFormat.sampleRate > 0 && recordingFormat.channelCount > 0 else {
+            onError?("Geçersiz mikrofon ses formatı (sampleRate=0). Ses oturumu hazır değil.")
+            stopListening(deliverIfNonEmpty: false)
+            return
+        }
+
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak request] buffer, _ in
             request?.append(buffer)
@@ -139,13 +166,20 @@ final class SpeechManager: NSObject, ObservableObject {
         do {
             try audioEngine.start()
         } catch {
-            onError?("Mikrofon akışı başlatılamadı: \(error.localizedDescription)")
+            onError?("AVAudioEngine başlatılamadı: \(error.localizedDescription)")
             stopListening(deliverIfNonEmpty: false)
             return
         }
 
         isListening = true
-        scheduleSilenceTimeout(seconds: 6.0)
+
+        // Maksimum 8 saniyelik hard timeout (ne olursa olsun sonlanıp komutu çalıştırsın)
+        hardTimeoutTimer?.cancel()
+        hardTimeoutTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled, let self = self, self.isListening else { return }
+            self.stopListening(deliverIfNonEmpty: true)
+        }
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor in
@@ -153,27 +187,36 @@ final class SpeechManager: NSObject, ObservableObject {
 
                 if let result = result {
                     let transcript = result.bestTranscription.formattedString
-                    self.liveTranscript = transcript
+                    let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
 
-                    if result.isFinal {
-                        self.finishListeningAndDeliver(transcript)
-                        return
-                    } else if !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        // Once user starts speaking, auto-finalize after 2.0s of silence
-                        self.scheduleSilenceTimeout(seconds: 2.0)
+                    if !trimmed.isEmpty {
+                        self.latestRawTranscript = trimmed
+
+                        // UI kasmaması için kısmi metin güncellemelerini ~120ms aralığa sınırla
+                        let now = Date()
+                        if result.isFinal || now.timeIntervalSince(self.lastTranscriptUIUpdate) >= 0.12 {
+                            self.liveTranscript = trimmed
+                            self.lastTranscriptUIUpdate = now
+                        }
+
+                        if result.isFinal {
+                            self.finishListeningAndDeliver(trimmed)
+                            return
+                        } else {
+                            // Konuşma algılandı: 1.5 saniye sessizlik olursa otomatik bitirip çalıştır
+                            self.scheduleSilenceTimeout(seconds: 1.5)
+                        }
                     }
                 }
 
                 if let error = error {
-                    // Ignore normal cancellation errors when we already finalized
-                    if !self.hasDeliveredTranscript {
-                        let current = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !current.isEmpty {
-                            self.finishListeningAndDeliver(current)
-                        } else if self.isListening {
-                            self.stopListening(deliverIfNonEmpty: false)
-                            self.onError?("Ses algılama sonlandı: \(error.localizedDescription)")
-                        }
+                    guard !self.hasDeliveredTranscript else { return }
+                    let captured = self.latestRawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !captured.isEmpty {
+                        self.finishListeningAndDeliver(captured)
+                    } else if self.isListening {
+                        self.stopListening(deliverIfNonEmpty: false)
+                        self.onError?("Konuşma tanıma hatası: \(error.localizedDescription)")
                     }
                 }
             }
@@ -183,6 +226,8 @@ final class SpeechManager: NSObject, ObservableObject {
     func stopListening(deliverIfNonEmpty: Bool = true) {
         silenceTimer?.cancel()
         silenceTimer = nil
+        hardTimeoutTimer?.cancel()
+        hardTimeoutTimer = nil
 
         if audioEngine.isRunning {
             audioEngine.stop()
@@ -195,12 +240,20 @@ final class SpeechManager: NSObject, ObservableObject {
         recognitionTask?.cancel()
         recognitionTask = nil
 
-        let captured = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let captured = (latestRawTranscript.isEmpty ? liveTranscript : latestRawTranscript)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !captured.isEmpty {
+            liveTranscript = captured
+        }
         isListening = false
 
-        if deliverIfNonEmpty && !captured.isEmpty && !hasDeliveredTranscript {
-            hasDeliveredTranscript = true
-            onFinalTranscript?(captured)
+        if deliverIfNonEmpty && !hasDeliveredTranscript {
+            if !captured.isEmpty {
+                hasDeliveredTranscript = true
+                onFinalTranscript?(captured)
+            } else {
+                onError?("Ses algılanamadı (boş metin). Mikrofona yakın konuşup tekrar deneyin.")
+            }
         }
     }
 
@@ -208,6 +261,7 @@ final class SpeechManager: NSObject, ObservableObject {
         guard !hasDeliveredTranscript else { return }
         hasDeliveredTranscript = true
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        liveTranscript = cleaned
         stopListening(deliverIfNonEmpty: false)
         if !cleaned.isEmpty {
             onFinalTranscript?(cleaned)
@@ -233,20 +287,24 @@ final class SpeechManager: NSObject, ObservableObject {
             stopListening(deliverIfNonEmpty: false)
         }
 
-        try? configureAudioSession()
+        Task {
+            if let route = try? await configureAudioSessionAsync() {
+                activeAudioRoute = route
+            }
 
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .immediate)
+            if synthesizer.isSpeaking {
+                synthesizer.stopSpeaking(at: .immediate)
+            }
+
+            let utterance = AVSpeechUtterance(string: trimmed)
+            utterance.voice = AVSpeechSynthesisVoice(language: "tr-TR")
+            utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+            utterance.pitchMultiplier = 1.0
+            utterance.volume = 1.0
+
+            isSpeaking = true
+            synthesizer.speak(utterance)
         }
-
-        let utterance = AVSpeechUtterance(string: trimmed)
-        utterance.voice = AVSpeechSynthesisVoice(language: "tr-TR")
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        utterance.pitchMultiplier = 1.0
-        utterance.volume = 1.0
-
-        isSpeaking = true
-        synthesizer.speak(utterance)
     }
 
     func stopSpeaking() {

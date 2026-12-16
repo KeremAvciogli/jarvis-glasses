@@ -32,8 +32,10 @@ final class JarvisCoordinator: ObservableObject {
     @Published var setupSteps: [SetupStepStatus] = []
     @Published var isRunningOneTapSetup: Bool = false
     @Published var oneTapSetupCompleted: Bool = false
+    @Published var lastDiagnostic: CommandDiagnostic? = nil
 
     private var cancellables = Set<AnyCancellable>()
+    private let maxLogEntries = 30
 
     init(
         bleManager: BLEManager? = nil,
@@ -47,17 +49,19 @@ final class JarvisCoordinator: ObservableObject {
         bindCallbacks()
         appendEntry(
             role: .system,
-            text: "KeremMeta hazır. \(BLEConstants.targetDeviceName) bağlantısı bekleniyor."
+            text: "KeremMeta hazır. Komut verebilir veya yazılı test yapabilirsiniz."
         )
     }
 
     private func bindCallbacks() {
-        // Forward nested ObservableObject changes so SwiftUI views stay reactive
+        // Gereksiz UI yeniden çizimlerini engellemek için nested değişiklikleri 100ms ile sınırla
         bleManager.objectWillChange
+            .throttle(for: .milliseconds(100), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
         speechManager.objectWillChange
+            .throttle(for: .milliseconds(100), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
@@ -94,12 +98,22 @@ final class JarvisCoordinator: ObservableObject {
             }
         }
 
+        // Hataları asla yutma: doğrudan teşhis kutusuna ve akışa yaz
         speechManager.onError = { [weak self] message in
-            self?.appendEntry(role: .system, text: message, actionBadge: "Ses")
+            guard let self = self else { return }
+            self.lastDiagnostic = CommandDiagnostic(
+                inputText: self.speechManager.liveTranscript.isEmpty ? "(Ses algılanamadı)" : self.speechManager.liveTranscript,
+                detectedTargetApp: "speech_engine",
+                detectedQuery: "-",
+                openedURL: "-",
+                succeeded: false,
+                statusDetail: "Hata: \(message)"
+            )
+            self.appendEntry(role: .system, text: message, actionBadge: "Ses Hata")
         }
     }
 
-    // MARK: - One-Tap Automatic Setup & Self-Test
+    // MARK: - One-Tap Automatic Setup & Self-Test (Heavy work off MainActor)
 
     func runOneTapSetup() {
         guard !isRunningOneTapSetup else { return }
@@ -126,12 +140,8 @@ final class JarvisCoordinator: ObservableObject {
                 setupSteps[0].detail = "Eksik izin var (Ayarlar'dan açabilirsiniz)"
             }
 
-            // Adım 2: BLE başlat; fiziksel gözlük bağlı değilse Sanal Gözlük Modunu aç
+            // Adım 2: Fiziksel gözlük bağlı değilse Sanal Gözlük Modunu aç (BLE taraması yapmadan)
             setupSteps[1].state = .running
-            setupSteps[1].detail = "Kerem_Meta_BLE kontrol ediliyor..."
-            bleManager.startAutoConnect()
-            try? await Task.sleep(nanoseconds: 350_000_000)
-
             if bleManager.connectionState.isConnected {
                 setupSteps[1].state = .success
                 setupSteps[1].detail = "Fiziksel Kerem_Meta_BLE bağlı"
@@ -147,18 +157,22 @@ final class JarvisCoordinator: ObservableObject {
             setupSteps[2].state = .success
             setupSteps[2].detail = "Doğrudan URL Scheme modu aktif (kestirme gerekmez)"
 
-            // Adım 4: Örnek JPEG ile BLEImagePacketizer -> BLEImageAssembler -> CRC-16 doğrulaması
+            // Adım 4: JPEG paketleme + BLEImageAssembler + CRC-16 doğrulaması (arka planda Task.detached)
             setupSteps[3].state = .running
-            setupSteps[3].detail = "Paketleme ve CRC-16 test ediliyor..."
-            let sampleJPEG = BLEImagePacketizer.makeSampleSimulationJPEG()
-            let packets = BLEImagePacketizer.packetize(jpegData: sampleJPEG, mtu: 247)
-            let verifier = BLEImageAssembler()
-            var verifiedResult: AssembledImageResult? = nil
-            for pkt in packets {
-                if case .completed(let res) = verifier.processPacket(pkt) {
-                    verifiedResult = res
+            setupSteps[3].detail = "Arka planda CRC-16 test ediliyor..."
+            let verifiedResult: AssembledImageResult? = await Task.detached(priority: .userInitiated) {
+                let sampleJPEG = BLEImagePacketizer.makeSampleSimulationJPEG()
+                let packets = BLEImagePacketizer.packetize(jpegData: sampleJPEG, mtu: 247)
+                let verifier = BLEImageAssembler()
+                var output: AssembledImageResult? = nil
+                for pkt in packets {
+                    if case .completed(let res) = verifier.processPacket(pkt) {
+                        output = res
+                    }
                 }
-            }
+                return output
+            }.value
+
             if let res = verifiedResult, res.crcVerified {
                 let crcHex = String(format: "0x%04X", res.crc16)
                 setupSteps[3].state = .success
@@ -190,12 +204,17 @@ final class JarvisCoordinator: ObservableObject {
         if speechManager.isListening {
             speechManager.stopListening(deliverIfNonEmpty: true)
         } else {
-            appendEntry(role: .system, text: "Manuel \"Hey Jarvis Test\" başlatıldı. Konuşabilirsiniz.", actionBadge: "Test")
+            appendEntry(role: .system, text: "Sesli dinleme başlatıldı (tr-TR). Konuşabilirsiniz.", actionBadge: "Mikrofon")
             speechManager.startListening()
         }
     }
 
-    /// Sanal Gözlük Modu: Gerçek BLE `0x01` uyandırma paketini simüle ederek Speech -> IntentRouter -> Jarvis_Router akışını çalıştırır.
+    func finishListeningAndRun() {
+        if speechManager.isListening {
+            speechManager.stopListening(deliverIfNonEmpty: true)
+        }
+    }
+
     func triggerSimulatedWakeWord() {
         if speechManager.isListening {
             speechManager.stopListening(deliverIfNonEmpty: true)
@@ -204,7 +223,6 @@ final class JarvisCoordinator: ObservableObject {
         }
     }
 
-    /// Sanal Gözlük Modu: Örnek JPEG'i gerçek BLE `0x10` paketlerine bölüp CRC-16 doğrulamasıyla birleştirir, panoya kopyalar ve Jarvis_Router'a gönderir.
     func runSimulatedVisualAITest() {
         Task {
             isProcessingCommand = true
@@ -213,7 +231,7 @@ final class JarvisCoordinator: ObservableObject {
             let provider = settings.defaultAIProvider
             appendEntry(
                 role: .system,
-                text: "Sanal Görsel AI Testi (0x10): Örnek JPEG BLE paketlerine bölünüp CRC-16 doğrulamasından geçiriliyor...",
+                text: "Sanal Görsel AI Testi (0x10): Örnek JPEG BLE paketlerinden geçiriliyor...",
                 providerBadge: provider.shortBadge,
                 actionBadge: "Sim 0x10"
             )
@@ -223,7 +241,7 @@ final class JarvisCoordinator: ObservableObject {
                 let crcHex = String(format: "0x%04X", frame.crc16)
                 appendEntry(
                     role: .system,
-                    text: "BLE paket birleştirme tamamlandı: \(frame.receivedSize) B, \(frame.packetCount) paket, CRC-16 \(crcHex) OK.",
+                    text: "BLE birleştirme tamamlandı: \(frame.receivedSize) B, \(frame.packetCount) paket, CRC-16 \(crcHex) OK.",
                     actionBadge: "CRC OK"
                 )
 
@@ -236,6 +254,14 @@ final class JarvisCoordinator: ObservableObject {
                         model: settings.customAIModel,
                         apiKey: settings.customAIAPIKey
                     )
+                    lastDiagnostic = CommandDiagnostic(
+                        inputText: "Sanal Görsel AI Testi (0x10)",
+                        detectedTargetApp: "custom_ai",
+                        detectedQuery: testPrompt,
+                        openedURL: settings.customAIBaseURL,
+                        succeeded: true,
+                        statusDetail: "Başarılı (Custom AI Vision)"
+                    )
                     respond(answer, image: frame.image, providerBadge: provider.shortBadge, actionBadge: "Vision")
                 } else {
                     let payload = AppActionPayload(
@@ -246,15 +272,31 @@ final class JarvisCoordinator: ObservableObject {
                         rawCommand: "Sanal Görsel AI Testi: önümdeki ne?",
                         hasImage: true
                     )
-                    let summary = appBridge.execute(
+                    let result = await appBridge.execute(
                         payload: payload,
                         shortcutName: settings.shortcutName,
                         useDirectAppBridge: settings.useDirectAppBridge,
                         attachedImage: frame.image
                     )
-                    respond(summary, image: frame.image, providerBadge: provider.shortBadge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Jarvis_Router")
+                    lastDiagnostic = CommandDiagnostic(
+                        inputText: "Sanal Görsel AI Testi (0x10)",
+                        detectedTargetApp: payload.targetApp,
+                        detectedQuery: payload.query,
+                        openedURL: result.openedURL,
+                        succeeded: result.succeeded,
+                        statusDetail: result.statusDetail
+                    )
+                    respond(result.summary, image: frame.image, providerBadge: provider.shortBadge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Jarvis_Router")
                 }
             } catch {
+                lastDiagnostic = CommandDiagnostic(
+                    inputText: "Sanal Görsel AI Testi (0x10)",
+                    detectedTargetApp: provider.rawValue,
+                    detectedQuery: "-",
+                    openedURL: "-",
+                    succeeded: false,
+                    statusDetail: "Hata: \(error.localizedDescription)"
+                )
                 appendEntry(role: .system, text: "Sanal Görsel AI testi başarısız: \(error.localizedDescription)", actionBadge: "Hata")
             }
         }
@@ -302,15 +344,25 @@ final class JarvisCoordinator: ObservableObject {
     }
 
     func testMasterShortcut() {
-        let sample = AppActionPayload(
-            action: .systemShortcut,
-            targetApp: "jarvis_test",
-            provider: settings.defaultAIProvider.rawValue,
-            query: "KeremMeta Jarvis_Router bağlantı testi",
-            rawCommand: "Jarvis test"
-        )
-        _ = appBridge.runMasterShortcut(payload: sample, shortcutName: settings.shortcutName)
-        appendEntry(role: .system, text: "\(settings.shortcutName) kestirmesi test payload ile tetiklendi.", actionBadge: "Kestirme")
+        Task {
+            let sample = AppActionPayload(
+                action: .systemShortcut,
+                targetApp: "jarvis_test",
+                provider: settings.defaultAIProvider.rawValue,
+                query: "KeremMeta Jarvis_Router bağlantı testi",
+                rawCommand: "Jarvis test"
+            )
+            let res = await appBridge.runMasterShortcut(payload: sample, shortcutName: settings.shortcutName)
+            lastDiagnostic = CommandDiagnostic(
+                inputText: "Jarvis_Router Test",
+                detectedTargetApp: "shortcuts",
+                detectedQuery: settings.shortcutName,
+                openedURL: res.url,
+                succeeded: res.succeeded,
+                statusDetail: res.succeeded ? "Başarılı" : "Hata: Kestirme açılamadı"
+            )
+            appendEntry(role: .system, text: "\(settings.shortcutName) kestirmesi test payload ile tetiklendi.", actionBadge: "Kestirme")
+        }
     }
 
     // MARK: - Core Intent Execution Pipeline
@@ -329,36 +381,65 @@ final class JarvisCoordinator: ObservableObject {
         switch intent {
         case .glassesPhoto:
             let sent = bleManager.sendCommand(.captureSDPhoto)
-            let reply = sent
-                ? "Fotoğraf çekiliyor."
-                : "Gözlük bağlı olmadığı için fotoğraf komutu gönderilemedi."
+            let reply = sent ? "Fotoğraf çekiliyor." : "Gözlük bağlı olmadığı için fotoğraf komutu gönderilemedi."
+            lastDiagnostic = CommandDiagnostic(
+                inputText: command,
+                detectedTargetApp: "glasses_ble",
+                detectedQuery: "0x11 SD Photo",
+                openedURL: "BLE 0x11",
+                succeeded: sent,
+                statusDetail: sent ? "Başarılı" : "Hata: Gözlük bağlı değil"
+            )
             respond(reply, actionBadge: "0x11")
 
         case .glassesVideoToggle:
             let sent = bleManager.sendCommand(.toggleSDVideo)
-            let reply = sent
-                ? "Video kayıt durumu değiştirildi."
-                : "Gözlük bağlı olmadığı için video komutu gönderilemedi."
+            let reply = sent ? "Video kayıt durumu değiştirildi." : "Gözlük bağlı olmadığı için video komutu gönderilemedi."
+            lastDiagnostic = CommandDiagnostic(
+                inputText: command,
+                detectedTargetApp: "glasses_ble",
+                detectedQuery: "0x12 SD Video Toggle",
+                openedURL: "BLE 0x12",
+                succeeded: sent,
+                statusDetail: sent ? "Başarılı" : "Hata: Gözlük bağlı değil"
+            )
             respond(reply, actionBadge: "0x12")
 
         case .glassesGallery(let enable):
             let sent = bleManager.sendCommand(enable ? .enableWiFiGallery : .disableWiFiGallery)
+            let code = enable ? "0x13" : "0x14"
             let reply = sent
                 ? (enable ? "Wi-Fi galeri modu açıldı." : "Wi-Fi galeri modu kapatıldı.")
                 : "Gözlük bağlı olmadığı için galeri komutu gönderilemedi."
-            respond(reply, actionBadge: enable ? "0x13" : "0x14")
+            lastDiagnostic = CommandDiagnostic(
+                inputText: command,
+                detectedTargetApp: "glasses_gallery",
+                detectedQuery: enable ? "open" : "close",
+                openedURL: "BLE \(code)",
+                succeeded: sent,
+                statusDetail: sent ? "Başarılı" : "Hata: Gözlük bağlı değil"
+            )
+            respond(reply, actionBadge: code)
 
         case .visualAI(let prompt, let provider, let isTemp):
             if isTemp { activeTemporaryProvider = provider }
             await executeVisualAI(prompt: prompt, rawCommand: command, provider: provider, isTemporary: isTemp)
 
         case .appAction(let payload):
-            let statusText = appBridge.execute(
+            let result = await appBridge.execute(
                 payload: payload,
                 shortcutName: settings.shortcutName,
                 useDirectAppBridge: settings.useDirectAppBridge
             )
-            respond(statusText, actionBadge: payload.targetApp)
+            lastDiagnostic = CommandDiagnostic(
+                inputText: command,
+                detectedTargetApp: payload.targetApp,
+                detectedQuery: payload.query,
+                openedURL: result.openedURL,
+                succeeded: result.succeeded,
+                statusDetail: result.statusDetail
+            )
+            respond(result.summary, actionBadge: payload.targetApp)
 
         case .aiChat(let prompt, let provider, let isTemp):
             if isTemp { activeTemporaryProvider = provider }
@@ -386,6 +467,14 @@ final class JarvisCoordinator: ObservableObject {
                     model: settings.customAIModel,
                     apiKey: settings.customAIAPIKey
                 )
+                lastDiagnostic = CommandDiagnostic(
+                    inputText: rawCommand,
+                    detectedTargetApp: "custom_ai",
+                    detectedQuery: prompt,
+                    openedURL: settings.customAIBaseURL,
+                    succeeded: true,
+                    statusDetail: "Başarılı (Custom AI Vision)"
+                )
                 respond(answer, image: frame.image, providerBadge: badge, actionBadge: "Vision")
             } else {
                 let payload = AppActionPayload(
@@ -396,15 +485,31 @@ final class JarvisCoordinator: ObservableObject {
                     rawCommand: rawCommand,
                     hasImage: true
                 )
-                let summary = appBridge.execute(
+                let result = await appBridge.execute(
                     payload: payload,
                     shortcutName: settings.shortcutName,
                     useDirectAppBridge: settings.useDirectAppBridge,
                     attachedImage: frame.image
                 )
-                respond(summary, image: frame.image, providerBadge: badge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Kestirme")
+                lastDiagnostic = CommandDiagnostic(
+                    inputText: rawCommand,
+                    detectedTargetApp: payload.targetApp,
+                    detectedQuery: payload.query,
+                    openedURL: result.openedURL,
+                    succeeded: result.succeeded,
+                    statusDetail: result.statusDetail
+                )
+                respond(result.summary, image: frame.image, providerBadge: badge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Kestirme")
             }
         } catch {
+            lastDiagnostic = CommandDiagnostic(
+                inputText: rawCommand,
+                detectedTargetApp: provider.rawValue,
+                detectedQuery: prompt,
+                openedURL: "BLE 0x10",
+                succeeded: false,
+                statusDetail: "Hata: \(error.localizedDescription)"
+            )
             respond("Görsel işlem başarısız: \(error.localizedDescription)", providerBadge: badge, actionBadge: "Hata")
         }
     }
@@ -426,8 +531,24 @@ final class JarvisCoordinator: ObservableObject {
                     model: settings.customAIModel,
                     apiKey: settings.customAIAPIKey
                 )
+                lastDiagnostic = CommandDiagnostic(
+                    inputText: rawCommand,
+                    detectedTargetApp: "custom_ai",
+                    detectedQuery: prompt,
+                    openedURL: settings.customAIBaseURL,
+                    succeeded: true,
+                    statusDetail: "Başarılı (Custom AI)"
+                )
                 respond(answer, providerBadge: badge, actionBadge: "API")
             } catch {
+                lastDiagnostic = CommandDiagnostic(
+                    inputText: rawCommand,
+                    detectedTargetApp: "custom_ai",
+                    detectedQuery: prompt,
+                    openedURL: settings.customAIBaseURL,
+                    succeeded: false,
+                    statusDetail: "Hata: \(error.localizedDescription)"
+                )
                 respond("Özel AI hatası: \(error.localizedDescription)", providerBadge: badge, actionBadge: "Hata")
             }
         } else {
@@ -439,12 +560,20 @@ final class JarvisCoordinator: ObservableObject {
                 rawCommand: rawCommand,
                 hasImage: false
             )
-            let summary = appBridge.execute(
+            let result = await appBridge.execute(
                 payload: payload,
                 shortcutName: settings.shortcutName,
                 useDirectAppBridge: settings.useDirectAppBridge
             )
-            respond(summary, providerBadge: badge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Kestirme")
+            lastDiagnostic = CommandDiagnostic(
+                inputText: rawCommand,
+                detectedTargetApp: payload.targetApp,
+                detectedQuery: payload.query,
+                openedURL: result.openedURL,
+                succeeded: result.succeeded,
+                statusDetail: result.statusDetail
+            )
+            respond(result.summary, providerBadge: badge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Kestirme")
         }
     }
 
@@ -477,8 +606,8 @@ final class JarvisCoordinator: ObservableObject {
             ),
             at: 0
         )
-        if entries.count > 80 {
-            entries.removeLast(entries.count - 80)
+        if entries.count > maxLogEntries {
+            entries.removeLast(entries.count - maxLogEntries)
         }
     }
 }

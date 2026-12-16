@@ -192,6 +192,36 @@ enum JarvisIntent {
     case aiChat(prompt: String, provider: AIProvider, isTemporaryOverride: Bool)
 }
 
+// MARK: - Live Diagnostic Model
+
+struct CommandDiagnostic: Equatable {
+    let timestamp: Date
+    let inputText: String
+    let detectedTargetApp: String
+    let detectedQuery: String
+    let openedURL: String
+    let succeeded: Bool
+    let statusDetail: String
+
+    init(
+        timestamp: Date = Date(),
+        inputText: String,
+        detectedTargetApp: String,
+        detectedQuery: String,
+        openedURL: String,
+        succeeded: Bool,
+        statusDetail: String
+    ) {
+        self.timestamp = timestamp
+        self.inputText = inputText
+        self.detectedTargetApp = detectedTargetApp
+        self.detectedQuery = detectedQuery
+        self.openedURL = openedURL
+        self.succeeded = succeeded
+        self.statusDetail = statusDetail
+    }
+}
+
 // MARK: - Wi-Fi Gallery Media Item
 
 struct GalleryMediaItem: Identifiable, Codable, Hashable {

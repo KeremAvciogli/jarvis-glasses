@@ -37,11 +37,13 @@ final class BLEManager: NSObject, ObservableObject {
         didSet {
             UserDefaults.standard.set(isSimulationMode, forKey: simulationModeKey)
             if isSimulationMode {
+                stopScanning()
                 deviceStatus.statusTitle = "Sanal Gözlük Aktif"
-                deviceStatus.statusDetail = "Simülasyon modu açık (donanım gerekmez)"
+                deviceStatus.statusDetail = "Simülasyon modu açık (BLE taraması durduruldu)"
             } else {
                 deviceStatus.statusTitle = connectionState.isConnected ? "Hazır" : "Bağlantı Bekleniyor"
                 deviceStatus.statusDetail = connectionState.label
+                startAutoConnect()
             }
         }
     }
@@ -88,7 +90,18 @@ final class BLEManager: NSObject, ObservableObject {
 
     // MARK: - Public Controls
 
+    func stopScanning() {
+        if centralManager != nil, centralManager.state == .poweredOn, centralManager.isScanning {
+            centralManager.stopScan()
+        }
+    }
+
     func startAutoConnect() {
+        // Sanal Gözlük Modu açıkken sürekli BLE taraması yapma (UI akıcılığı ve pil için)
+        if isSimulationMode {
+            stopScanning()
+            return
+        }
         guard centralManager.state == .poweredOn else { return }
 
         let alreadyConnected = centralManager.retrieveConnectedPeripherals(withServices: [BLEConstants.serviceUUID])
@@ -130,14 +143,16 @@ final class BLEManager: NSObject, ObservableObject {
         handleEventNotification(Data([BLEEventCode.wakeWordHeyJarvis.rawValue]))
     }
 
-    /// Örnek JPEG'i gerçek BLE START/DATA/END paketlerine bölüp `BLEImageAssembler` + CRC-16'dan geçirir.
+    /// Örnek JPEG'i arka planda gerçek BLE START/DATA/END paketlerine bölüp `BLEImageAssembler` + CRC-16'dan geçirir.
     func simulateImageStreamTransfer() async {
-        let sampleJPEG = BLEImagePacketizer.makeSampleSimulationJPEG()
-        let packets = BLEImagePacketizer.packetize(jpegData: sampleJPEG, mtu: 247)
+        let packets = await Task.detached(priority: .userInitiated) {
+            let sampleJPEG = BLEImagePacketizer.makeSampleSimulationJPEG()
+            return BLEImagePacketizer.packetize(jpegData: sampleJPEG, mtu: 247)
+        }.value
+
         for packet in packets {
             handleImageStreamPacket(packet)
-            // Gerçekçi BLE notify akışı için kısa gecikme (~4 ms)
-            try? await Task.sleep(nanoseconds: 4_000_000)
+            try? await Task.sleep(nanoseconds: 2_000_000)
         }
     }
 
@@ -298,7 +313,14 @@ final class BLEManager: NSObject, ObservableObject {
             imageTransferProgress = 0.01
 
         case .progress(let fraction, _, _):
-            imageTransferProgress = fraction
+            // UI kasmaması için ilerlemeyi yalnızca >= %5 değişimde yayınla
+            if let current = imageTransferProgress {
+                if fraction - current >= 0.05 || fraction >= 0.99 {
+                    imageTransferProgress = fraction
+                }
+            } else {
+                imageTransferProgress = fraction
+            }
 
         case .completed(let result):
             imageTimeoutTask?.cancel()

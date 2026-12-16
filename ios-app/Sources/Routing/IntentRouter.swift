@@ -3,11 +3,11 @@ import Foundation
 struct IntentRouter {
     private static let trLocale = Locale(identifier: "tr_TR")
 
-    /// Classifies a Turkish voice command into a concrete `JarvisIntent`.
-    /// Supports temporary per-request AI provider overrides without changing `defaultProvider`.
+    /// Turkish voice/text command router with `tr_TR` + apostrophe/punctuation normalization.
     func route(command rawCommand: String, defaultProvider: AIProvider) -> JarvisIntent {
         let trimmed = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = trimmed.lowercased(with: Self.trLocale)
+        let normalized = normalizeTurkish(trimmed)
+        let tokens = normalized.split(separator: " ").map(String.init)
 
         // 1. Glasses hardware commands (direct BLE 0x11 / 0x12 / 0x13 / 0x14)
         if matchesAny(normalized, patterns: [
@@ -24,24 +24,23 @@ struct IntentRouter {
             return .glassesVideoToggle
         }
 
-        if matchesAny(normalized, patterns: ["galeriyi aç", "galeriyi ac", "wifi galeri aç", "wi-fi galeri aç"]) {
+        if matchesAny(normalized, patterns: ["galeriyi aç", "galeriyi ac", "wifi galeri aç", "wi fi galeri aç"]) {
             return .glassesGallery(enable: true)
         }
 
-        if matchesAny(normalized, patterns: ["galeriyi kapat", "wifi galeri kapat", "wi-fi galeri kapat"]) {
+        if matchesAny(normalized, patterns: ["galeriyi kapat", "wifi galeri kapat", "wi fi galeri kapat"]) {
             return .glassesGallery(enable: false)
         }
 
-        // 2. Detect temporary one-shot AI provider override (does NOT mutate defaultProvider)
+        // 2. Detect explicit AI provider override (Gemini / ChatGPT / GPT / Claude / Özel AI)
         let (effectiveProvider, cleanedPrompt, isTemporaryOverride) = extractProviderOverride(
-            original: trimmed,
             normalized: normalized,
+            tokens: tokens,
             defaultProvider: defaultProvider
         )
-        let cleanedNormalized = cleanedPrompt.lowercased(with: Self.trLocale)
 
         // 3. Visual AI commands (BLE 0x10 frame capture -> effective AI)
-        if matchesAny(cleanedNormalized, patterns: [
+        if matchesAny(cleanedPrompt, patterns: [
             "önümdeki ne", "onumdeki ne", "önümde ne var", "onumde ne var",
             "bunu oku", "metni oku", "yazıyı oku", "yaziyi oku",
             "çevir", "cevir", "tercüme et", "tercume et",
@@ -56,12 +55,13 @@ struct IntentRouter {
             )
         }
 
-        // 4. Phone & System App Actions (via AppBridge -> Jarvis_Router / URL Schemes)
-        if let appPayload = detectAppAction(original: trimmed, normalized: normalized) {
+        // 4. Phone & App Actions (Spotify, WhatsApp, Maps, Phone Call, Alarm, Notes, Smart Home)
+        // Only check app actions when user did NOT explicitly name an AI app override
+        if !isTemporaryOverride, let appPayload = detectAppAction(original: trimmed, normalized: normalized, tokens: tokens) {
             return .appAction(appPayload)
         }
 
-        // 5. General AI query routed to effective provider (default or temporary override)
+        // 5. General AI query routed to effective provider (explicit or default)
         return .aiChat(
             prompt: cleanedPrompt.isEmpty ? trimmed : cleanedPrompt,
             provider: effectiveProvider,
@@ -69,106 +69,177 @@ struct IntentRouter {
         )
     }
 
-    // MARK: - One-Shot AI Provider Override Detection
+    // MARK: - Turkish Normalization (Locale tr_TR + apostrophe & punctuation cleanup)
+
+    /// Normalizes Turkish text:
+    /// - Uses `Locale(identifier: "tr_TR")` so `İ -> i`, `I -> ı`
+    /// - Removes apostrophes (`'`, `’`, `` ` ``) so `"Spotify'da"` / `"Spotify’da"` -> `"spotifyda"`
+    /// - Replaces punctuation (`,`, `.`, `?`, `!`, `;`, `:`, `"`) with spaces and collapses whitespace
+    func normalizeTurkish(_ text: String) -> String {
+        var s = text.lowercased(with: Self.trLocale)
+        // Remove apostrophes without adding space so Turkish suffixes join cleanly ("spotify'da" -> "spotifyda")
+        for apos in ["'", "’", "‘", "`", "ʼ"] {
+            s = s.replacingOccurrences(of: apos, with: "")
+        }
+        // Replace other punctuation with spaces
+        let punct = CharacterSet(charactersIn: ",.!?;:\"()[]{}–—-")
+        let pieces = s.components(separatedBy: punct)
+        return pieces
+            .joined(separator: " ")
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+            .joined(separator: " ")
+    }
+
+    // MARK: - AI Provider Detection (Gemini / ChatGPT / GPT / Claude / Özel AI)
 
     private func extractProviderOverride(
-        original: String,
         normalized: String,
+        tokens: [String],
         defaultProvider: AIProvider
     ) -> (AIProvider, String, Bool) {
-        let providerTriggers: [(AIProvider, [String])] = [
+        let providerMatchers: [(AIProvider, [String])] = [
             (.claude, [
-                "claude kullanarak", "claude ile", "claude'a sor", "claudea sor", "claude'ye sor",
-                "claude sor", "claude'dan", "claude"
+                "claude kullanarak", "claude ile", "claudea sor", "claudeye sor",
+                "claude sor", "claudedan", "claudeda", "claudea", "claudeye", "claude"
             ]),
             (.chatgpt, [
-                "chatgpt kullanarak", "chatgpt ile", "chatgpt'ye sor", "chatgpt ye sor",
-                "chat gpt kullanarak", "chat gpt ile", "chat gpt'ye sor", "chat gpt", "chatgpt"
+                "chatgpt kullanarak", "chatgpt ile", "chatgptye sor", "chatgpt ye sor",
+                "chat gpt kullanarak", "chat gpt ile", "chat gpt ye sor", "chatgptye",
+                "chatgptde", "chatgptden", "chatgpt", "chat gpt",
+                "gpt kullanarak", "gpt ile", "gptye sor", "gpt ye sor", "gptye", "gptde", "gpt"
             ]),
             (.gemini, [
-                "gemini kullanarak", "gemini ile", "gemini'ye sor", "gemini ye sor",
-                "gemini'a sor", "gemini sor", "gemini"
+                "gemini kullanarak", "gemini ile", "geminiye sor", "gemini ye sor",
+                "geminia sor", "gemini sor", "geminiye", "geminide", "geminiden", "gemini"
             ]),
             (.custom, [
                 "özel ai kullanarak", "ozel ai kullanarak", "özel ai ile", "ozel ai ile",
-                "özel ai'a sor", "özel modele sor", "kendi modelime sor", "özel ai"
+                "özel aia sor", "özel modele sor", "kendi modelime sor", "özel ai", "ozel ai"
             ])
         ]
 
-        for (provider, keywords) in providerTriggers {
-            for keyword in keywords {
-                if let range = normalized.range(of: keyword) {
-                    var stripped = original
-                    // Remove matching trigger phrase safely if lengths align
-                    let startOffset = normalized.distance(from: normalized.startIndex, to: range.lowerBound)
-                    let length = normalized.distance(from: range.lowerBound, to: range.upperBound)
-                    if startOffset + length <= stripped.count {
-                        let startIdx = stripped.index(stripped.startIndex, offsetBy: startOffset)
-                        let endIdx = stripped.index(startIdx, offsetBy: length)
-                        stripped.removeSubrange(startIdx..<endIdx)
-                    }
-                    stripped = stripped.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
-                    return (provider, stripped.isEmpty ? original : stripped, provider != defaultProvider)
+        for (provider, phrases) in providerMatchers {
+            for phrase in phrases {
+                if containsPhrase(normalized: normalized, tokens: tokens, phrase: phrase) {
+                    let cleaned = removePhraseAndFillers(from: normalized, phrase: phrase)
+                    return (provider, cleaned.isEmpty ? normalized : cleaned, true)
                 }
             }
         }
 
-        return (defaultProvider, original, false)
+        return (defaultProvider, normalized, false)
+    }
+
+    private func containsPhrase(normalized: String, tokens: [String], phrase: String) -> Bool {
+        if phrase.contains(" ") {
+            return normalized.contains(phrase)
+        } else {
+            return tokens.contains(phrase)
+        }
+    }
+
+    private func removePhraseAndFillers(from normalized: String, phrase: String) -> String {
+        let phraseTokens = phrase.split(separator: " ").map(String.init)
+        var words = normalized.split(separator: " ").map(String.init)
+
+        // Remove contiguous phrase tokens
+        if phraseTokens.count == 1 {
+            words.removeAll { $0 == phraseTokens[0] }
+        } else if words.count >= phraseTokens.count {
+            var i = 0
+            while i <= words.count - phraseTokens.count {
+                if Array(words[i..<(i + phraseTokens.count)]) == phraseTokens {
+                    words.removeSubrange(i..<(i + phraseTokens.count))
+                } else {
+                    i += 1
+                }
+            }
+        }
+
+        // Trim leading connector words left over ("sor", "ile", "kullanarak", "ye", "ya", "da", "de")
+        let leadingFillers: Set<String> = ["sor", "ile", "kullanarak", "ye", "ya", "a", "e", "da", "de", "dan", "den", "aç", "ac"]
+        while let first = words.first, leadingFillers.contains(first) {
+            words.removeFirst()
+        }
+        return words.joined(separator: " ")
     }
 
     // MARK: - Phone App Action Detection
 
-    private func detectAppAction(original: String, normalized: String) -> AppActionPayload? {
-        // WhatsApp
-        if matchesAny(normalized, patterns: ["whatsapp", "mesaj gönder", "mesaj gonder", "mesaj at"]) {
-            return AppActionPayload(
-                action: .whatsapp,
-                targetApp: "whatsapp",
-                query: original,
-                contact: extractContactHint(from: original),
-                message: original,
-                rawCommand: original
-            )
-        }
+    private func detectAppAction(original: String, normalized: String, tokens: [String]) -> AppActionPayload? {
+        // 1. Spotify ("spotify", "spotifyda", "spotifydan", "şarkı aç", "müzik aç", "çal")
+        let isSpotify = tokens.contains(where: { ["spotify", "spotifyda", "spotifydan", "spotifyde", "spotifyden", "çal", "cal"].contains($0) })
+            || matchesAny(normalized, patterns: ["şarkı aç", "sarki ac", "müzik aç", "muzik ac", "şarkı çal", "sarki cal", "müzik çal", "muzik cal"])
 
-        // Phone Call
-        if matchesAny(normalized, patterns: ["telefon et", "arama yap"]) || normalized.hasSuffix(" ara") || normalized.contains("yı ara") || normalized.contains("yi ara") || normalized.contains("yu ara") || normalized.contains("yü ara") {
-            return AppActionPayload(
-                action: .phoneCall,
-                targetApp: "phone",
-                query: original,
-                contact: extractContactHint(from: original),
-                rawCommand: original
-            )
-        }
-
-        // Spotify / Music
-        if matchesAny(normalized, patterns: ["spotify", "müzik aç", "muzik ac", "şarkı çal", "sarki cal", "şarkı aç", "sarki ac"]) {
-            let query = removeKeywords(from: original, keywords: ["spotify'da", "spotifyda", "spotify", "müzik aç", "şarkı çal", "çal", "aç"])
+        if isSpotify {
+            let spotifyFillers: Set<String> = [
+                "spotify", "spotifyda", "spotifydan", "spotifyde", "spotifyden",
+                "da", "de", "dan", "den", "ta", "te",
+                "aç", "ac", "çal", "cal", "dinle", "ara", "bul", "oynat",
+                "şarkı", "sarki", "şarkısı", "sarkisi", "şarkısını", "sarkisini",
+                "müzik", "muzik", "müziği", "muzigi", "lütfen", "lutfen", "bana"
+            ]
+            let queryWords = tokens.filter { !spotifyFillers.contains($0) }
+            let cleanQuery = queryWords.joined(separator: " ")
             return AppActionPayload(
                 action: .spotify,
                 targetApp: "spotify",
-                query: query,
+                query: cleanQuery,
                 rawCommand: original
             )
         }
 
-        // Maps / Navigation
-        if matchesAny(normalized, patterns: ["harita", "yol tarifi", "navigasyon", "nasıl giderim", "nasil giderim", "rotası"]) {
-            let target = normalized.contains("google") ? "google_maps" : "apple_maps"
-            let query = removeKeywords(from: original, keywords: [
-                "google haritalar", "apple haritalar", "haritalar", "harita",
-                "yol tarifi", "navigasyon", "nasıl giderim", "nasil giderim", "aç", "göster"
-            ])
+        // 2. WhatsApp ("whatsapp", "mesaj at", "mesaj gönder")
+        if tokens.contains(where: { $0.hasPrefix("whatsapp") })
+            || matchesAny(normalized, patterns: ["mesaj gönder", "mesaj gonder", "mesaj at", "mesaj yaz"]) {
+            let waFillers: Set<String> = ["whatsapp", "whatsappta", "whatsapptan", "mesaj", "at", "gönder", "gonder", "yaz"]
+            let cleanMsg = tokens.filter { !waFillers.contains($0) }.joined(separator: " ")
+            return AppActionPayload(
+                action: .whatsapp,
+                targetApp: "whatsapp",
+                query: cleanMsg.isEmpty ? original : cleanMsg,
+                contact: tokens.first(where: { !waFillers.contains($0) }),
+                message: cleanMsg.isEmpty ? original : cleanMsg,
+                rawCommand: original
+            )
+        }
+
+        // 3. Maps / Navigation ("yol tarifi", "harita", "nerede", "navigasyon", "nasıl giderim")
+        if matchesAny(normalized, patterns: [
+            "yol tarifi", "harita", "haritalar", "nerede", "navigasyon", "nasıl giderim", "nasil giderim", "rotası", "rotasi"
+        ]) {
+            let target = normalized.contains("apple") ? "apple_maps" : "google_maps"
+            let mapFillers: Set<String> = [
+                "google", "apple", "harita", "haritada", "haritalar", "haritalarda",
+                "yol", "tarifi", "navigasyon", "nerede", "nasıl", "nasil", "giderim",
+                "aç", "ac", "göster", "goster", "bul", "rotası", "rotasi", "lütfen", "lutfen"
+            ]
+            let cleanQuery = tokens.filter { !mapFillers.contains($0) }.joined(separator: " ")
             return AppActionPayload(
                 action: .maps,
                 targetApp: target,
-                query: query,
+                query: cleanQuery.isEmpty ? original : cleanQuery,
                 rawCommand: original
             )
         }
 
-        // Alarm / Timer
+        // 4. Phone Call ("ara", "telefon et", "arama yap")
+        if matchesAny(normalized, patterns: ["telefon et", "arama yap"])
+            || tokens.last == "ara"
+            || normalized.contains("yi ara") || normalized.contains("yı ara") || normalized.contains("yu ara") || normalized.contains("yü ara") {
+            let callFillers: Set<String> = ["ara", "telefon", "et", "arama", "yap", "numarayı", "numarayi", "numarasını", "numarasini"]
+            let cleanContact = tokens.filter { !callFillers.contains($0) }.joined(separator: " ")
+            return AppActionPayload(
+                action: .phoneCall,
+                targetApp: "phone",
+                query: cleanContact.isEmpty ? original : cleanContact,
+                contact: cleanContact.isEmpty ? original : cleanContact,
+                rawCommand: original
+            )
+        }
+
+        // 5. Alarm / Timer
         if matchesAny(normalized, patterns: ["alarm kur", "alarmı kur", "alarm", "zamanlayıcı", "hatırlatıcı", "hatırlat"]) {
             return AppActionPayload(
                 action: .alarm,
@@ -178,18 +249,19 @@ struct IntentRouter {
             )
         }
 
-        // Notes
+        // 6. Notes
         if matchesAny(normalized, patterns: ["not al", "not ekle", "notlara kaydet", "not oluştur", "not olustur"]) {
-            let noteBody = removeKeywords(from: original, keywords: ["not al", "not ekle", "notlara kaydet", "not oluştur", "not olustur"])
+            let noteFillers: Set<String> = ["not", "notlara", "al", "ekle", "kaydet", "oluştur", "olustur"]
+            let body = tokens.filter { !noteFillers.contains($0) }.joined(separator: " ")
             return AppActionPayload(
                 action: .notes,
                 targetApp: "notes",
-                query: noteBody.isEmpty ? original : noteBody,
+                query: body.isEmpty ? original : body,
                 rawCommand: original
             )
         }
 
-        // Smart Home / HomeKit
+        // 7. Smart Home
         if matchesAny(normalized, patterns: [
             "ışıkları", "isiklari", "ışığı", "isigi", "lambayı", "lambayi",
             "klimayı", "klimayi", "akıllı ev", "akilli ev", "prizi", "perdeyi"
@@ -205,22 +277,7 @@ struct IntentRouter {
         return nil
     }
 
-    // MARK: - String Helpers
-
     private func matchesAny(_ text: String, patterns: [String]) -> Bool {
         patterns.contains { text.contains($0) }
-    }
-
-    private func removeKeywords(from text: String, keywords: [String]) -> String {
-        var result = text
-        for keyword in keywords {
-            result = result.replacingOccurrences(of: keyword, with: "", options: [.caseInsensitive])
-        }
-        return result.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
-    }
-
-    private func extractContactHint(from text: String) -> String? {
-        let words = text.split(separator: " ").map(String.init)
-        return words.first
     }
 }
