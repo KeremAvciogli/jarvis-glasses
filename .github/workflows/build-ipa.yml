@@ -25,7 +25,14 @@ jobs:
         run: xcodebuild -version
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          curl -sSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.artifactbundle.zip -o xcodegen.zip
+          unzip -q xcodegen.zip -d xcodegen_bundle
+          XCODEGEN_BIN=$(find xcodegen_bundle -type f -name xcodegen -perm +111 | head -n 1)
+          echo "Found XcodeGen at: $XCODEGEN_BIN"
+          sudo cp "$XCODEGEN_BIN" /usr/local/bin/xcodegen
+          sudo chmod +x /usr/local/bin/xcodegen
+          xcodegen --version
 
       - name: Generate Xcode project
         working-directory: ios-app
