@@ -4,9 +4,9 @@ import UIKit
 
 @MainActor
 final class JarvisCoordinator: ObservableObject {
-    let bleManager: BLEManager
-    let speechManager: SpeechManager
-    let settings: SettingsStore
+    var bleManager: BLEManager
+    var speechManager: SpeechManager
+    var settings: SettingsStore
 
     private let router = IntentRouter()
     private let appBridge = AppBridge()
