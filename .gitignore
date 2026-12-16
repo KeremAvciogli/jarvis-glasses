@@ -1,0 +1,10 @@
+firmware/.pio/
+firmware/.vscode/
+ios-app/*.xcodeproj/
+ios-app/build/
+ios-app/ipa_staging/
+dist/
+.DS_Store
+*.ipa
+__pycache__/
+*.pyc

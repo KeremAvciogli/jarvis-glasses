@@ -1,0 +1,70 @@
+name: Build Unsigned iOS IPA (SideStore)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'ios-app/**'
+      - '.github/workflows/build-ipa.yml'
+  pull_request:
+    paths:
+      - 'ios-app/**'
+      - '.github/workflows/build-ipa.yml'
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build KeremMeta.ipa
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        run: xcodegen generate --spec project.yml
+
+      - name: Build unsigned Release app
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project KeremMeta.xcodeproj \
+            -scheme KeremMeta \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package Payload into KeremMeta.ipa
+        working-directory: ios-app
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/KeremMeta.app"
+          if [ ! -d "$APP_PATH" ] || [ ! -f "$APP_PATH/Info.plist" ]; then
+            echo "Error: KeremMeta.app or Info.plist not found at $APP_PATH"
+            exit 1
+          fi
+          rm -rf ipa_staging KeremMeta.ipa
+          mkdir -p ipa_staging/Payload
+          cp -R "$APP_PATH" ipa_staging/Payload/KeremMeta.app
+          cd ipa_staging
+          zip -r -y ../KeremMeta.ipa Payload
+          ls -lh ../KeremMeta.ipa
+
+      - name: Upload KeremMeta.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KeremMeta-Unsigned-IPA
+          path: ios-app/KeremMeta.ipa
+          retention-days: 14

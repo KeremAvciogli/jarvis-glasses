@@ -1,0 +1,447 @@
+import SwiftUI
+
+struct DashboardView: View {
+    @EnvironmentObject private var coordinator: JarvisCoordinator
+    @State private var manualCommandText: String = ""
+
+    private let cardBackground = Color(white: 0.11)
+    private let borderColor = Color.white.opacity(0.08)
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    connectionAndStatusCards
+                    simulationModeCard
+                    actionButtonsSection
+                    liveActivityBanner
+                    manualCommandBar
+                    conversationFeedSection
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .background(Color.black.ignoresSafeArea())
+            .navigationTitle("KeremMeta Jarvis")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    activeAIBadge
+                }
+            }
+        }
+    }
+
+    // MARK: - Header Badge
+
+    private var activeAIBadge: some View {
+        let provider = coordinator.activeTemporaryProvider ?? coordinator.settings.defaultAIProvider
+        return HStack(spacing: 5) {
+            Image(systemName: provider.systemIcon)
+                .font(.caption2)
+            Text(provider.shortBadge)
+                .font(.caption.weight(.semibold))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            Capsule()
+                .fill(coordinator.activeTemporaryProvider != nil ? Color.orange.opacity(0.25) : Color.cyan.opacity(0.2))
+        )
+        .foregroundColor(coordinator.activeTemporaryProvider != nil ? .orange : .cyan)
+    }
+
+    // MARK: - BLE & Glasses Status Cards
+
+    private var connectionAndStatusCards: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(bleIndicatorColor)
+                    .frame(width: 12, height: 12)
+                    .shadow(color: bleIndicatorColor.opacity(0.7), radius: 5)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(connectionHeadline)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                    Text("Ses Yolu: \(coordinator.speechManager.activeAudioRoute)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Button {
+                    coordinator.bleManager.reconnect()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(8)
+                        .background(Circle().fill(Color.white.opacity(0.08)))
+                }
+                .foregroundColor(.cyan)
+                .accessibilityLabel("Yeniden Bağlan")
+            }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 16).fill(cardBackground))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(borderColor, lineWidth: 1))
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(coordinator.bleManager.deviceStatus.statusTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+
+                        if coordinator.bleManager.deviceStatus.isRecordingVideo {
+                            Text("REC")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.red))
+                                .foregroundColor(.white)
+                        }
+                    }
+
+                    Text(coordinator.bleManager.deviceStatus.statusDetail)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                Spacer()
+
+                if let code = coordinator.bleManager.deviceStatus.lastEventCode {
+                    Text(String(format: "0x%02X", code))
+                        .font(.caption.monospaced().weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
+                        .foregroundColor(.cyan)
+                }
+            }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 16).fill(cardBackground))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(borderColor, lineWidth: 1))
+        }
+    }
+
+    // MARK: - Virtual Glasses Simulation Mode (Donanım Olmadan Test)
+
+    private var simulationModeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: Binding(
+                get: { coordinator.bleManager.isSimulationMode },
+                set: { coordinator.bleManager.isSimulationMode = $0 }
+            )) {
+                HStack(spacing: 8) {
+                    Image(systemName: "eyeglasses")
+                        .foregroundColor(.purple)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sanal Gözlük Modu (Simülasyon)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                        Text("ESP32 olmadan BLE 0x01 / 0x10 ve Jarvis_Router akışını test et")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .tint(.purple)
+
+            if coordinator.bleManager.isSimulationMode {
+                HStack(spacing: 10) {
+                    Button {
+                        coordinator.triggerSimulatedWakeWord()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: coordinator.speechManager.isListening ? "stop.fill" : "waveform.circle.fill")
+                            Text(coordinator.speechManager.isListening ? "Dinlemeyi Bitir" : "Sanal Hey Jarvis (0x01)")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.purple.opacity(0.28)))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.purple.opacity(0.6), lineWidth: 1))
+                        .foregroundColor(.white)
+                    }
+
+                    Button {
+                        coordinator.runSimulatedVisualAITest()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "eye.circle.fill")
+                            Text("Sanal Görsel AI (0x10)")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.24)))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.6), lineWidth: 1))
+                        .foregroundColor(.white)
+                    }
+                    .disabled(coordinator.isProcessingCommand)
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16).fill(cardBackground))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(coordinator.bleManager.isSimulationMode ? Color.purple.opacity(0.5) : borderColor, lineWidth: 1)
+        )
+    }
+
+    // MARK: - Primary Action Buttons
+
+    private var actionButtonsSection: some View {
+        HStack(spacing: 12) {
+            Button {
+                coordinator.triggerHeyJarvisTest()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: coordinator.speechManager.isListening ? "stop.circle.fill" : "mic.fill")
+                        .font(.headline)
+                    Text(coordinator.speechManager.isListening ? "Dinlemeyi Bitir" : "Hey Jarvis Test")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(coordinator.speechManager.isListening ? Color.red.opacity(0.85) : Color.cyan)
+                )
+                .foregroundColor(coordinator.speechManager.isListening ? .white : .black)
+            }
+
+            Button {
+                coordinator.captureInstantFrame()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "camera.viewfinder")
+                        .font(.headline)
+                    Text("Anlık Kare Çek")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(Color.white.opacity(0.12))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(Color.cyan.opacity(0.45), lineWidth: 1)
+                )
+                .foregroundColor(.white)
+            }
+            .disabled(coordinator.isProcessingCommand)
+        }
+    }
+
+    // MARK: - Live Speech & BLE Image Stream Banner
+
+    @ViewBuilder
+    private var liveActivityBanner: some View {
+        if coordinator.speechManager.isListening {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform")
+                        .foregroundColor(.cyan)
+                    Text("Türkçe Komut Dinleniyor (tr-TR)...")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.cyan)
+                    Spacer()
+                }
+                Text(coordinator.speechManager.liveTranscript.isEmpty ? "Konuşmanız bekleniyor..." : coordinator.speechManager.liveTranscript)
+                    .font(.body)
+                    .foregroundColor(.white)
+            }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Color.cyan.opacity(0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.cyan.opacity(0.35), lineWidth: 1))
+        }
+
+        if let progress = coordinator.bleManager.imageTransferProgress {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("BLE Görüntü Akışı Alınıyor...")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.orange)
+                    Spacer()
+                    Text("\(Int(progress * 100))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(.orange)
+                }
+                ProgressView(value: progress)
+                    .tint(.orange)
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Color.orange.opacity(0.12)))
+        }
+    }
+
+    // MARK: - Quick Text Input
+
+    private var manualCommandBar: some View {
+        HStack(spacing: 8) {
+            TextField("Komut yazın (ör. Claude kullanarak özetle)...", text: $manualCommandText)
+                .textFieldStyle(.plain)
+                .font(.subheadline)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 12).fill(cardBackground))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(borderColor, lineWidth: 1))
+                .onSubmit { sendManualCommand() }
+
+            Button(action: sendManualCommand) {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.title2)
+                    .foregroundColor(manualCommandText.trimmingCharacters(in: .whitespaces).isEmpty ? .gray : .cyan)
+            }
+            .disabled(manualCommandText.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+    }
+
+    // MARK: - Live Command / Response Feed
+
+    private var conversationFeedSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Canlı Komut & Yanıt Akışı")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                    .textCase(.uppercase)
+                Spacer()
+                if coordinator.speechManager.isSpeaking {
+                    Button("Sesi Sustur") {
+                        coordinator.speechManager.stopSpeaking()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.orange)
+                }
+            }
+
+            LazyVStack(spacing: 10) {
+                ForEach(coordinator.entries) { entry in
+                    ConversationRow(entry: entry)
+                }
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func sendManualCommand() {
+        let text = manualCommandText
+        manualCommandText = ""
+        coordinator.submitManualCommand(text)
+    }
+
+    private var connectionHeadline: String {
+        if coordinator.bleManager.connectionState.isConnected {
+            return coordinator.bleManager.connectionState.label
+        }
+        if coordinator.bleManager.isSimulationMode {
+            return "Sanal Gözlük Bağlı (Simülasyon)"
+        }
+        return coordinator.bleManager.connectionState.label
+    }
+
+    private var bleIndicatorColor: Color {
+        if coordinator.bleManager.connectionState.isConnected {
+            return .green
+        }
+        if coordinator.bleManager.isSimulationMode {
+            return .purple
+        }
+        switch coordinator.bleManager.connectionState {
+        case .connected: return .green
+        case .scanning, .connecting, .reconnecting: return .orange
+        case .poweredOff, .unauthorized, .disconnected: return .red
+        }
+    }
+}
+
+// MARK: - Feed Row
+
+private struct ConversationRow: View {
+    let entry: ConversationEntry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(roleLabel)
+                    .font(.caption2.bold())
+                    .foregroundColor(roleColor)
+
+                if let provider = entry.providerBadge {
+                    badge(provider, color: .cyan)
+                }
+
+                if let action = entry.actionBadge {
+                    badge(action, color: .purple)
+                }
+
+                Spacer()
+
+                Text(entry.timestamp, style: .time)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+
+            Text(entry.text)
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let image = entry.image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 200)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(backgroundColor))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.06), lineWidth: 1))
+    }
+
+    private var roleLabel: String {
+        switch entry.role {
+        case .user: return "SİZ"
+        case .assistant: return "JARVIS"
+        case .system: return "SİSTEM"
+        }
+    }
+
+    private var roleColor: Color {
+        switch entry.role {
+        case .user: return .cyan
+        case .assistant: return .green
+        case .system: return .secondary
+        }
+    }
+
+    private var backgroundColor: Color {
+        switch entry.role {
+        case .user: return Color.cyan.opacity(0.10)
+        case .assistant: return Color(white: 0.13)
+        case .system: return Color(white: 0.08)
+        }
+    }
+
+    private func badge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(color.opacity(0.22)))
+            .foregroundColor(color)
+    }
+}

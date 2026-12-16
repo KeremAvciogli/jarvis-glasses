@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>tr</string>
+	<key>CFBundleDisplayName</key>
+	<string>KeremMeta</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>AccentColor</string>
+	</dict>
+	<key>UIUserInterfaceStyle</key>
+	<string>Dark</string>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>KeremMeta akıllı gözlüğe (Kerem_Meta_BLE) bağlanmak, sesli komutları almak ve görsel kare aktarmak için Bluetooth erişimi gereklidir.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>KeremMeta akıllı gözlük ile Bluetooth üzerinden iletişim kurmak için gereklidir.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>"Hey Jarvis" uyandırma sonrasında Türkçe sesli komutlarınızı dinlemek için mikrofon erişimi gereklidir.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Türkçe sesli komutlarınızı metne dönüştürmek ve niyet yönlendirmesi yapmak için konuşma tanıma izni gereklidir.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Gözlüğün Wi-Fi Galeri Modu üzerinden yerel HTTP sunucusuna bağlanıp fotoğraf ve videoları listelemek için yerel ağ erişimi gereklidir.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+		<string>audio</string>
+	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>shortcuts</string>
+		<string>whatsapp</string>
+		<string>spotify</string>
+		<string>comgooglemaps</string>
+		<string>maps</string>
+		<string>tel</string>
+		<string>chatgpt</string>
+		<string>claude</string>
+		<string>googleapp</string>
+	</array>
+</dict>
+</plist>
