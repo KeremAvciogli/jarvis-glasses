@@ -40,9 +40,17 @@ final class SettingsStore: ObservableObject {
 
     @Published var customAIAPIKey: String {
         didSet {
-            KeychainHelper.save(customAIAPIKey, forAccount: Keys.customAIAPIKeyAccount)
+            // Her tuş vuruşunda ana iş parçacığında Keychain silme+yazma yapma: 0.6 sn sonra bir kez kaydet
+            keychainSaveTask?.cancel()
+            let value = customAIAPIKey
+            keychainSaveTask = Task {
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard !Task.isCancelled else { return }
+                KeychainHelper.save(value, forAccount: Keys.customAIAPIKeyAccount)
+            }
         }
     }
+    private var keychainSaveTask: Task<Void, Never>?
 
     @Published var shortcutName: String {
         didSet {

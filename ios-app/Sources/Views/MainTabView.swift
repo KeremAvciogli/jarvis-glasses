@@ -1,8 +1,6 @@
 import SwiftUI
 
 struct MainTabView: View {
-    @EnvironmentObject private var coordinator: JarvisCoordinator
-
     var body: some View {
         TabView {
             DashboardView()

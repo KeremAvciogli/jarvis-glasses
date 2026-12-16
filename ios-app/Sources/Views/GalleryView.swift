@@ -2,6 +2,8 @@ import SwiftUI
 
 struct GalleryView: View {
     @EnvironmentObject private var coordinator: JarvisCoordinator
+    @EnvironmentObject private var settings: SettingsStore
+    @EnvironmentObject private var ble: BLEManager
 
     @State private var mediaItems: [GalleryMediaItem] = []
     @State private var isLoading: Bool = false
@@ -37,8 +39,8 @@ struct GalleryView: View {
     private var wifiModeControlCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Image(systemName: coordinator.bleManager.deviceStatus.isWiFiGalleryActive ? "wifi" : "wifi.slash")
-                    .foregroundColor(coordinator.bleManager.deviceStatus.isWiFiGalleryActive ? .green : .secondary)
+                Image(systemName: ble.deviceStatus.isWiFiGalleryActive ? "wifi" : "wifi.slash")
+                    .foregroundColor(ble.deviceStatus.isWiFiGalleryActive ? .green : .secondary)
                     .font(.title3)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -91,7 +93,7 @@ struct GalleryView: View {
                 .foregroundColor(.secondary)
 
             HStack(spacing: 8) {
-                TextField(BLEConstants.galleryDefaultBaseURL, text: $coordinator.settings.galleryBaseURL)
+                TextField(BLEConstants.galleryDefaultBaseURL, text: $settings.galleryBaseURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -219,7 +221,7 @@ struct GalleryView: View {
         isLoading = true
         defer { isLoading = false }
 
-        let base = coordinator.settings.galleryBaseURL
+        let base = settings.galleryBaseURL
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 

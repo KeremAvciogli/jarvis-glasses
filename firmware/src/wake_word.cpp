@@ -13,6 +13,9 @@ constexpr i2s_port_t MIC_PORT = I2S_NUM_0;  // kamera LCD_CAM kullanır, I2S0 bo
 WakeWordModel* s_model = nullptr;
 WakeDetectedFn s_onDetected = nullptr;
 volatile uint32_t s_lastFire = 0;
+volatile float s_rms = 0;
+volatile int16_t s_peak = 0;
+volatile uint32_t s_frames = 0;
 
 void fire() {
   const uint32_t now = millis();
@@ -53,9 +56,19 @@ void mic_task(void*) {
     size_t bytes = 0;
     if (i2s_read(MIC_PORT, raw, n * sizeof(int32_t), &bytes, portMAX_DELAY) != ESP_OK) continue;
     const size_t got = bytes / sizeof(int32_t);
+    float energy = 0;
+    int16_t peak = 0;
     for (size_t i = 0; i < got; ++i) {
       int32_t s = raw[i] >> MIC_SAMPLE_SHIFT;
       pcm[i] = (int16_t)(s > 32767 ? 32767 : (s < -32768 ? -32768 : s));
+      energy += (float)pcm[i] * pcm[i];
+      const int16_t a = pcm[i] < 0 ? (pcm[i] == -32768 ? 32767 : -pcm[i]) : pcm[i];
+      if (a > peak) peak = a;
+    }
+    if (got) {
+      s_rms = sqrtf(energy / got);
+      s_peak = peak;
+      s_frames = s_frames + 1;
     }
     if (s_model->process(pcm, got)) fire();
   }
@@ -84,12 +97,10 @@ void wake_word_trigger_test() {
   fire();
 }
 
+MicLevel wake_word_mic_level() { return {s_rms, s_peak, s_frames}; }
+
 void wake_word_poll_test_inputs() {
 #if WAKE_WORD_TEST_INPUTS
-  while (Serial.available()) {
-    const int c = Serial.read();
-    if (c == 'w' || c == 'W') wake_word_trigger_test();
-  }
   static bool lastLevel = HIGH;
   static uint32_t lastEdge = 0;
   const bool level = digitalRead(WAKE_TEST_BUTTON_PIN);

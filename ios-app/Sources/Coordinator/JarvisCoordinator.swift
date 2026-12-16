@@ -18,24 +18,28 @@ struct SetupStepStatus: Identifiable {
 
 @MainActor
 final class JarvisCoordinator: ObservableObject {
-    var bleManager: BLEManager
-    var speechManager: SpeechManager
-    var settings: SettingsStore
+    // Alt nesneler ayrı EnvironmentObject olarak enjekte edilir (KeremMetaApp). Bilinçli olarak
+    // objectWillChange aktarımı YOK: her BLE/ses değişikliğinde tüm uygulamanın yeniden çizilmesi
+    // önceki sürümdeki kasmanın ana sebebiydi.
+    let bleManager: BLEManager
+    let speechManager: SpeechManager
+    let settings: SettingsStore
 
     private let router = IntentRouter()
     private let appBridge = AppBridge()
     private let customAIClient = CustomAIClient()
 
-    @Published var entries: [ConversationEntry] = []
-    @Published var isProcessingCommand: Bool = false
-    @Published var activeTemporaryProvider: AIProvider? = nil
-    @Published var setupSteps: [SetupStepStatus] = []
-    @Published var isRunningOneTapSetup: Bool = false
-    @Published var oneTapSetupCompleted: Bool = false
-    @Published var lastDiagnostic: CommandDiagnostic? = nil
+    @Published private(set) var entries: [ConversationEntry] = []
+    @Published private(set) var isProcessingCommand: Bool = false
+    @Published private(set) var activeTemporaryProvider: AIProvider? = nil
+    @Published private(set) var setupSteps: [SetupStepStatus] = []
+    @Published private(set) var isRunningOneTapSetup: Bool = false
+    @Published private(set) var oneTapSetupCompleted: Bool = false
+    @Published private(set) var lastDiagnostic: CommandDiagnostic? = nil
 
-    private var cancellables = Set<AnyCancellable>()
     private let maxLogEntries = 30
+    private var lastCommandText = ""
+    private var lastCommandDate = Date.distantPast
 
     init(
         bleManager: BLEManager? = nil,
@@ -47,43 +51,24 @@ final class JarvisCoordinator: ObservableObject {
         self.settings = settings ?? SettingsStore()
 
         bindCallbacks()
-        appendEntry(
-            role: .system,
-            text: "KeremMeta hazır. Komut verebilir veya yazılı test yapabilirsiniz."
-        )
+        appendEntry(role: .system, text: "KeremMeta hazır. Sesli komut verebilir veya yazılı test yapabilirsiniz.")
     }
 
     private func bindCallbacks() {
-        // Gereksiz UI yeniden çizimlerini engellemek için nested değişiklikleri 100ms ile sınırla
-        bleManager.objectWillChange
-            .throttle(for: .milliseconds(100), scheduler: RunLoop.main, latest: true)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-
-        speechManager.objectWillChange
-            .throttle(for: .milliseconds(100), scheduler: RunLoop.main, latest: true)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-
-        settings.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-
-        // BLE 0x01 ("Hey Jarvis") -> start live Turkish listening
+        // BLE 0x01 ("Hey Jarvis") -> Türkçe dinlemeyi başlat (zaten dinliyorsa tekrar başlatma)
         bleManager.onWakeWordReceived = { [weak self] in
-            guard let self = self else { return }
+            guard let self, !self.speechManager.isListening else { return }
             self.appendEntry(role: .system, text: "Hey Jarvis algılandı (BLE 0x01). Dinleniyor...", actionBadge: "0x01")
             self.speechManager.startListening()
         }
 
-        // BLE 0x02 / 0x03 / 0x04 -> log status updates
         bleManager.onStatusEventReceived = { [weak self] event, _ in
-            guard let self = self else { return }
-            let hex = String(format: "0x%02X", event.rawValue)
+            guard let self else { return }
+            let status = self.bleManager.deviceStatus
             self.appendEntry(
                 role: .system,
-                text: "\(self.bleManager.deviceStatus.statusTitle): \(self.bleManager.deviceStatus.statusDetail)",
-                actionBadge: hex
+                text: "\(status.statusTitle): \(status.statusDetail)",
+                actionBadge: String(format: "0x%02X", event.rawValue)
             )
         }
 
@@ -91,18 +76,18 @@ final class JarvisCoordinator: ObservableObject {
             self?.appendEntry(role: .system, text: "BLE Uyarı: \(message)", actionBadge: "BLE")
         }
 
+        // SpeechManager oturum başına en fazla bir kez çağırır
         speechManager.onFinalTranscript = { [weak self] transcript in
-            guard let self = self else { return }
-            Task {
-                await self.handleSpokenCommand(transcript)
-            }
+            guard let self else { return }
+            Task { await self.handleCommand(transcript, source: .voice) }
         }
 
-        // Hataları asla yutma: doğrudan teşhis kutusuna ve akışa yaz
         speechManager.onError = { [weak self] message in
-            guard let self = self else { return }
+            guard let self else { return }
+            let heard = self.speechManager.liveTranscript
             self.lastDiagnostic = CommandDiagnostic(
-                inputText: self.speechManager.liveTranscript.isEmpty ? "(Ses algılanamadı)" : self.speechManager.liveTranscript,
+                source: .voice,
+                inputText: heard.isEmpty ? "(Ses algılanamadı)" : heard,
                 detectedTargetApp: "speech_engine",
                 detectedQuery: "-",
                 openedURL: "-",
@@ -113,7 +98,7 @@ final class JarvisCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - One-Tap Automatic Setup & Self-Test (Heavy work off MainActor)
+    // MARK: - One-Tap Automatic Setup & Self-Test
 
     func runOneTapSetup() {
         guard !isRunningOneTapSetup else { return }
@@ -130,34 +115,30 @@ final class JarvisCoordinator: ObservableObject {
                 SetupStepStatus(title: "5. Türkçe Sesli Onay", state: .pending, detail: "Bekleniyor")
             ]
 
-            // Adım 1: Mikrofon & Konuşma Tanıma izinleri
             await speechManager.requestPermissions()
             if speechManager.microphoneAuthorized && speechManager.speechAuthorized {
                 setupSteps[0].state = .success
                 setupSteps[0].detail = "Mikrofon ve Türkçe konuşma tanıma hazır"
             } else {
                 setupSteps[0].state = .warning
-                setupSteps[0].detail = "Eksik izin var (Ayarlar'dan açabilirsiniz)"
+                setupSteps[0].detail = "Eksik izin var (iOS Ayarlar'dan açabilirsiniz)"
             }
 
-            // Adım 2: Fiziksel gözlük bağlı değilse Sanal Gözlük Modunu aç (BLE taraması yapmadan)
             setupSteps[1].state = .running
             if bleManager.connectionState.isConnected {
                 setupSteps[1].state = .success
                 setupSteps[1].detail = "Fiziksel Kerem_Meta_BLE bağlı"
             } else {
-                bleManager.isSimulationMode = true
+                bleManager.isSimulationMode = true  // BLE taraması/yeniden bağlanma tamamen durur
                 setupSteps[1].state = .success
                 setupSteps[1].detail = "Fiziksel gözlük yok → Sanal Gözlük Modu açıldı"
             }
 
-            // Adım 3: Kestirmesiz Doğrudan Mod aktif
             setupSteps[2].state = .running
             settings.useDirectAppBridge = true
             setupSteps[2].state = .success
             setupSteps[2].detail = "Doğrudan URL Scheme modu aktif (kestirme gerekmez)"
 
-            // Adım 4: JPEG paketleme + BLEImageAssembler + CRC-16 doğrulaması (arka planda Task.detached)
             setupSteps[3].state = .running
             setupSteps[3].detail = "Arka planda CRC-16 test ediliyor..."
             let verifiedResult: AssembledImageResult? = await Task.detached(priority: .userInitiated) {
@@ -174,15 +155,13 @@ final class JarvisCoordinator: ObservableObject {
             }.value
 
             if let res = verifiedResult, res.crcVerified {
-                let crcHex = String(format: "0x%04X", res.crc16)
                 setupSteps[3].state = .success
-                setupSteps[3].detail = "\(res.receivedSize) B • \(res.packetCount) paket • CRC \(crcHex) OK"
+                setupSteps[3].detail = "\(res.receivedSize) B • \(res.packetCount) paket • CRC \(String(format: "0x%04X", res.crc16)) OK"
             } else {
                 setupSteps[3].state = .warning
                 setupSteps[3].detail = "Protokol doğrulaması başarısız"
             }
 
-            // Adım 5: Türkçe sesli onay
             setupSteps[4].state = .running
             let readyMessage = "Kerem Meta hazır, komut verebilirsin"
             speechManager.speak(readyMessage)
@@ -190,29 +169,23 @@ final class JarvisCoordinator: ObservableObject {
             setupSteps[4].detail = "\"\(readyMessage)\" seslendirildi"
 
             oneTapSetupCompleted = true
-            appendEntry(
-                role: .assistant,
-                text: "Tek tıkla kurulum tamamlandı. \(readyMessage).",
-                actionBadge: "Hazır"
-            )
+            appendEntry(role: .assistant, text: "Tek tıkla kurulum tamamlandı. \(readyMessage).", actionBadge: "Hazır")
         }
     }
 
-    // MARK: - User Actions (UI Buttons)
+    // MARK: - User Actions
 
-    func triggerHeyJarvisTest() {
+    /// Sesli komut düğmesi: dinlemiyorsa başlatır; dinliyorsa "Durdur ve Çalıştır".
+    func toggleVoiceCommand() {
         if speechManager.isListening {
             speechManager.stopListening(deliverIfNonEmpty: true)
         } else {
-            appendEntry(role: .system, text: "Sesli dinleme başlatıldı (tr-TR). Konuşabilirsiniz.", actionBadge: "Mikrofon")
             speechManager.startListening()
         }
     }
 
     func finishListeningAndRun() {
-        if speechManager.isListening {
-            speechManager.stopListening(deliverIfNonEmpty: true)
-        }
+        speechManager.stopListening(deliverIfNonEmpty: true)
     }
 
     func triggerSimulatedWakeWord() {
@@ -225,80 +198,13 @@ final class JarvisCoordinator: ObservableObject {
 
     func runSimulatedVisualAITest() {
         Task {
-            isProcessingCommand = true
-            defer { isProcessingCommand = false }
-
-            let provider = settings.defaultAIProvider
-            appendEntry(
-                role: .system,
-                text: "Sanal Görsel AI Testi (0x10): Örnek JPEG BLE paketlerinden geçiriliyor...",
-                providerBadge: provider.shortBadge,
-                actionBadge: "Sim 0x10"
+            await executeVisualAI(
+                prompt: "Önümdeki görüntüde ne görüyorsun? Kısaca açıkla.",
+                rawCommand: "Sanal Görsel AI Testi (0x10)",
+                source: .system,
+                provider: settings.defaultAIProvider,
+                isTemporary: false
             )
-
-            do {
-                let frame = try await bleManager.requestVisualFrame()
-                let crcHex = String(format: "0x%04X", frame.crc16)
-                appendEntry(
-                    role: .system,
-                    text: "BLE birleştirme tamamlandı: \(frame.receivedSize) B, \(frame.packetCount) paket, CRC-16 \(crcHex) OK.",
-                    actionBadge: "CRC OK"
-                )
-
-                let testPrompt = "Önümdeki görüntüde ne görüyorsun? Kısaca açıkla."
-                if provider == .custom {
-                    let answer = try await customAIClient.sendChatCompletion(
-                        prompt: testPrompt,
-                        jpegData: frame.jpegData,
-                        baseURL: settings.customAIBaseURL,
-                        model: settings.customAIModel,
-                        apiKey: settings.customAIAPIKey
-                    )
-                    lastDiagnostic = CommandDiagnostic(
-                        inputText: "Sanal Görsel AI Testi (0x10)",
-                        detectedTargetApp: "custom_ai",
-                        detectedQuery: testPrompt,
-                        openedURL: settings.customAIBaseURL,
-                        succeeded: true,
-                        statusDetail: "Başarılı (Custom AI Vision)"
-                    )
-                    respond(answer, image: frame.image, providerBadge: provider.shortBadge, actionBadge: "Vision")
-                } else {
-                    let payload = AppActionPayload(
-                        action: .aiVision,
-                        targetApp: provider.rawValue,
-                        provider: provider.rawValue,
-                        query: testPrompt,
-                        rawCommand: "Sanal Görsel AI Testi: önümdeki ne?",
-                        hasImage: true
-                    )
-                    let result = await appBridge.execute(
-                        payload: payload,
-                        shortcutName: settings.shortcutName,
-                        useDirectAppBridge: settings.useDirectAppBridge,
-                        attachedImage: frame.image
-                    )
-                    lastDiagnostic = CommandDiagnostic(
-                        inputText: "Sanal Görsel AI Testi (0x10)",
-                        detectedTargetApp: payload.targetApp,
-                        detectedQuery: payload.query,
-                        openedURL: result.openedURL,
-                        succeeded: result.succeeded,
-                        statusDetail: result.statusDetail
-                    )
-                    respond(result.summary, image: frame.image, providerBadge: provider.shortBadge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Jarvis_Router")
-                }
-            } catch {
-                lastDiagnostic = CommandDiagnostic(
-                    inputText: "Sanal Görsel AI Testi (0x10)",
-                    detectedTargetApp: provider.rawValue,
-                    detectedQuery: "-",
-                    openedURL: "-",
-                    succeeded: false,
-                    statusDetail: "Hata: \(error.localizedDescription)"
-                )
-                appendEntry(role: .system, text: "Sanal Görsel AI testi başarısız: \(error.localizedDescription)", actionBadge: "Hata")
-            }
         }
     }
 
@@ -310,10 +216,9 @@ final class JarvisCoordinator: ObservableObject {
             appendEntry(role: .system, text: "Anlık kare isteniyor (BLE 0x10)...", actionBadge: "0x10")
             do {
                 let result = try await bleManager.requestVisualFrame()
-                let crcHex = String(format: "0x%04X", result.crc16)
                 appendEntry(
                     role: .assistant,
-                    text: "Kare alındı (\(result.receivedSize) bayt, \(result.packetCount) paket, CRC-16 \(crcHex) doğrulandı).",
+                    text: "Kare alındı (\(result.receivedSize) bayt, \(result.packetCount) paket, CRC-16 \(String(format: "0x%04X", result.crc16)) doğrulandı).",
                     image: result.image,
                     actionBadge: "JPEG"
                 )
@@ -324,17 +229,11 @@ final class JarvisCoordinator: ObservableObject {
     }
 
     func submitManualCommand(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        Task {
-            await handleSpokenCommand(trimmed)
-        }
+        Task { await handleCommand(text, source: .typed) }
     }
 
     func toggleWiFiGallery(enable: Bool) {
-        let cmd: BLECommandCode = enable ? .enableWiFiGallery : .disableWiFiGallery
-        let sent = bleManager.sendCommand(cmd)
-        if sent {
+        if bleManager.sendCommand(enable ? .enableWiFiGallery : .disableWiFiGallery) {
             appendEntry(
                 role: .system,
                 text: enable ? "Wi-Fi Galeri Modu açıldı (0x13)." : "Wi-Fi Galeri Modu kapatıldı (0x14).",
@@ -367,63 +266,45 @@ final class JarvisCoordinator: ObservableObject {
 
     // MARK: - Core Intent Execution Pipeline
 
-    func handleSpokenCommand(_ command: String) async {
+    func handleCommand(_ rawCommand: String, source: CommandSource) async {
+        let command = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else { return }
+
+        // Çift tetikleme koruması: aynı metin 2 sn içinde ikinci kez gelirse yok say
+        let now = Date()
+        if command == lastCommandText, now.timeIntervalSince(lastCommandDate) < 2 { return }
+        lastCommandText = command
+        lastCommandDate = now
+
         isProcessingCommand = true
         defer {
             isProcessingCommand = false
             activeTemporaryProvider = nil
         }
 
-        appendEntry(role: .user, text: command)
+        appendEntry(role: .user, text: command, actionBadge: source.rawValue)
 
-        let intent = router.route(command: command, defaultProvider: settings.defaultAIProvider)
+        switch router.route(command: command, defaultProvider: settings.defaultAIProvider) {
+        case .ignored(let reason):
+            diagnose(command, source, target: "-", query: "-", url: "-", ok: false, detail: reason)
+            appendEntry(role: .system, text: reason, actionBadge: "Yok Sayıldı")
 
-        switch intent {
         case .glassesPhoto:
-            let sent = bleManager.sendCommand(.captureSDPhoto)
-            let reply = sent ? "Fotoğraf çekiliyor." : "Gözlük bağlı olmadığı için fotoğraf komutu gönderilemedi."
-            lastDiagnostic = CommandDiagnostic(
-                inputText: command,
-                detectedTargetApp: "glasses_ble",
-                detectedQuery: "0x11 SD Photo",
-                openedURL: "BLE 0x11",
-                succeeded: sent,
-                statusDetail: sent ? "Başarılı" : "Hata: Gözlük bağlı değil"
-            )
-            respond(reply, actionBadge: "0x11")
+            runGlassesCommand(.captureSDPhoto, command: command, source: source, target: "glasses_ble",
+                              query: "0x11 SD Photo", reply: "Fotoğraf çekiliyor.")
 
         case .glassesVideoToggle:
-            let sent = bleManager.sendCommand(.toggleSDVideo)
-            let reply = sent ? "Video kayıt durumu değiştirildi." : "Gözlük bağlı olmadığı için video komutu gönderilemedi."
-            lastDiagnostic = CommandDiagnostic(
-                inputText: command,
-                detectedTargetApp: "glasses_ble",
-                detectedQuery: "0x12 SD Video Toggle",
-                openedURL: "BLE 0x12",
-                succeeded: sent,
-                statusDetail: sent ? "Başarılı" : "Hata: Gözlük bağlı değil"
-            )
-            respond(reply, actionBadge: "0x12")
+            runGlassesCommand(.toggleSDVideo, command: command, source: source, target: "glasses_ble",
+                              query: "0x12 SD Video Toggle", reply: "Video kayıt durumu değiştirildi.")
 
         case .glassesGallery(let enable):
-            let sent = bleManager.sendCommand(enable ? .enableWiFiGallery : .disableWiFiGallery)
-            let code = enable ? "0x13" : "0x14"
-            let reply = sent
-                ? (enable ? "Wi-Fi galeri modu açıldı." : "Wi-Fi galeri modu kapatıldı.")
-                : "Gözlük bağlı olmadığı için galeri komutu gönderilemedi."
-            lastDiagnostic = CommandDiagnostic(
-                inputText: command,
-                detectedTargetApp: "glasses_gallery",
-                detectedQuery: enable ? "open" : "close",
-                openedURL: "BLE \(code)",
-                succeeded: sent,
-                statusDetail: sent ? "Başarılı" : "Hata: Gözlük bağlı değil"
-            )
-            respond(reply, actionBadge: code)
+            runGlassesCommand(enable ? .enableWiFiGallery : .disableWiFiGallery, command: command, source: source,
+                              target: "glasses_gallery", query: enable ? "open" : "close",
+                              reply: enable ? "Wi-Fi galeri modu açıldı." : "Wi-Fi galeri modu kapatıldı.")
 
         case .visualAI(let prompt, let provider, let isTemp):
             if isTemp { activeTemporaryProvider = provider }
-            await executeVisualAI(prompt: prompt, rawCommand: command, provider: provider, isTemporary: isTemp)
+            await executeVisualAI(prompt: prompt, rawCommand: command, source: source, provider: provider, isTemporary: isTemp)
 
         case .appAction(let payload):
             let result = await appBridge.execute(
@@ -431,28 +312,42 @@ final class JarvisCoordinator: ObservableObject {
                 shortcutName: settings.shortcutName,
                 useDirectAppBridge: settings.useDirectAppBridge
             )
-            lastDiagnostic = CommandDiagnostic(
-                inputText: command,
-                detectedTargetApp: payload.targetApp,
-                detectedQuery: payload.query,
-                openedURL: result.openedURL,
-                succeeded: result.succeeded,
-                statusDetail: result.statusDetail
-            )
-            respond(result.summary, actionBadge: payload.targetApp)
+            diagnose(command, source, target: payload.targetApp, query: payload.query,
+                     url: result.openedURL, ok: result.succeeded, detail: result.statusDetail)
+            // Başarılıysa diğer uygulama öne geldi: sesli yanıt onun sesini (ör. Spotify) keser -> sus
+            respond(result.summary, actionBadge: payload.targetApp, speak: !result.succeeded)
 
         case .aiChat(let prompt, let provider, let isTemp):
             if isTemp { activeTemporaryProvider = provider }
-            await executeTextAI(prompt: prompt, rawCommand: command, provider: provider, isTemporary: isTemp)
+            await executeTextAI(prompt: prompt, rawCommand: command, source: source, provider: provider, isTemporary: isTemp)
         }
+    }
+
+    private func runGlassesCommand(
+        _ code: BLECommandCode,
+        command: String,
+        source: CommandSource,
+        target: String,
+        query: String,
+        reply: String
+    ) {
+        let sent = bleManager.sendCommand(code)
+        let hex = String(format: "0x%02X", code.rawValue)
+        diagnose(command, source, target: target, query: query, url: "BLE \(hex)", ok: sent,
+                 detail: sent ? "Başarılı" : "Hata: Gözlük bağlı değil")
+        respond(sent ? reply : "Gözlük bağlı olmadığı için komut gönderilemedi.", actionBadge: hex)
     }
 
     private func executeVisualAI(
         prompt: String,
         rawCommand: String,
+        source: CommandSource,
         provider: AIProvider,
         isTemporary: Bool
     ) async {
+        isProcessingCommand = true
+        defer { isProcessingCommand = false }
+
         let badge = isTemporary ? "\(provider.shortBadge) (Anlık)" : provider.shortBadge
         appendEntry(role: .system, text: "Gözlükten görsel kare çekiliyor (0x10)...", providerBadge: badge, actionBadge: "0x10")
 
@@ -467,14 +362,8 @@ final class JarvisCoordinator: ObservableObject {
                     model: settings.customAIModel,
                     apiKey: settings.customAIAPIKey
                 )
-                lastDiagnostic = CommandDiagnostic(
-                    inputText: rawCommand,
-                    detectedTargetApp: "custom_ai",
-                    detectedQuery: prompt,
-                    openedURL: settings.customAIBaseURL,
-                    succeeded: true,
-                    statusDetail: "Başarılı (Custom AI Vision)"
-                )
+                diagnose(rawCommand, source, target: "custom_ai", query: prompt, url: settings.customAIBaseURL,
+                         ok: true, detail: "Başarılı (Custom AI Vision)")
                 respond(answer, image: frame.image, providerBadge: badge, actionBadge: "Vision")
             } else {
                 let payload = AppActionPayload(
@@ -491,25 +380,14 @@ final class JarvisCoordinator: ObservableObject {
                     useDirectAppBridge: settings.useDirectAppBridge,
                     attachedImage: frame.image
                 )
-                lastDiagnostic = CommandDiagnostic(
-                    inputText: rawCommand,
-                    detectedTargetApp: payload.targetApp,
-                    detectedQuery: payload.query,
-                    openedURL: result.openedURL,
-                    succeeded: result.succeeded,
-                    statusDetail: result.statusDetail
-                )
-                respond(result.summary, image: frame.image, providerBadge: badge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Kestirme")
+                diagnose(rawCommand, source, target: payload.targetApp, query: payload.query,
+                         url: result.openedURL, ok: result.succeeded, detail: result.statusDetail)
+                respond(result.summary, image: frame.image, providerBadge: badge,
+                        actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Kestirme", speak: !result.succeeded)
             }
         } catch {
-            lastDiagnostic = CommandDiagnostic(
-                inputText: rawCommand,
-                detectedTargetApp: provider.rawValue,
-                detectedQuery: prompt,
-                openedURL: "BLE 0x10",
-                succeeded: false,
-                statusDetail: "Hata: \(error.localizedDescription)"
-            )
+            diagnose(rawCommand, source, target: provider.rawValue, query: prompt, url: "BLE 0x10",
+                     ok: false, detail: "Hata: \(error.localizedDescription)")
             respond("Görsel işlem başarısız: \(error.localizedDescription)", providerBadge: badge, actionBadge: "Hata")
         }
     }
@@ -517,6 +395,7 @@ final class JarvisCoordinator: ObservableObject {
     private func executeTextAI(
         prompt: String,
         rawCommand: String,
+        source: CommandSource,
         provider: AIProvider,
         isTemporary: Bool
     ) async {
@@ -531,60 +410,67 @@ final class JarvisCoordinator: ObservableObject {
                     model: settings.customAIModel,
                     apiKey: settings.customAIAPIKey
                 )
-                lastDiagnostic = CommandDiagnostic(
-                    inputText: rawCommand,
-                    detectedTargetApp: "custom_ai",
-                    detectedQuery: prompt,
-                    openedURL: settings.customAIBaseURL,
-                    succeeded: true,
-                    statusDetail: "Başarılı (Custom AI)"
-                )
+                diagnose(rawCommand, source, target: "custom_ai", query: prompt, url: settings.customAIBaseURL,
+                         ok: true, detail: "Başarılı (Custom AI)")
                 respond(answer, providerBadge: badge, actionBadge: "API")
             } catch {
-                lastDiagnostic = CommandDiagnostic(
-                    inputText: rawCommand,
-                    detectedTargetApp: "custom_ai",
-                    detectedQuery: prompt,
-                    openedURL: settings.customAIBaseURL,
-                    succeeded: false,
-                    statusDetail: "Hata: \(error.localizedDescription)"
-                )
+                diagnose(rawCommand, source, target: "custom_ai", query: prompt, url: settings.customAIBaseURL,
+                         ok: false, detail: "Hata: \(error.localizedDescription)")
                 respond("Özel AI hatası: \(error.localizedDescription)", providerBadge: badge, actionBadge: "Hata")
             }
-        } else {
-            let payload = AppActionPayload(
-                action: .aiQuery,
-                targetApp: provider.rawValue,
-                provider: provider.rawValue,
-                query: prompt,
-                rawCommand: rawCommand,
-                hasImage: false
-            )
-            let result = await appBridge.execute(
-                payload: payload,
-                shortcutName: settings.shortcutName,
-                useDirectAppBridge: settings.useDirectAppBridge
-            )
-            lastDiagnostic = CommandDiagnostic(
-                inputText: rawCommand,
-                detectedTargetApp: payload.targetApp,
-                detectedQuery: payload.query,
-                openedURL: result.openedURL,
-                succeeded: result.succeeded,
-                statusDetail: result.statusDetail
-            )
-            respond(result.summary, providerBadge: badge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Kestirme")
+            return
         }
+
+        let payload = AppActionPayload(
+            action: .aiQuery,
+            targetApp: provider.rawValue,
+            provider: provider.rawValue,
+            query: prompt,
+            rawCommand: rawCommand,
+            hasImage: false
+        )
+        let result = await appBridge.execute(
+            payload: payload,
+            shortcutName: settings.shortcutName,
+            useDirectAppBridge: settings.useDirectAppBridge
+        )
+        diagnose(rawCommand, source, target: payload.targetApp, query: payload.query,
+                 url: result.openedURL, ok: result.succeeded, detail: result.statusDetail)
+        respond(result.summary, providerBadge: badge,
+                actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Kestirme", speak: !result.succeeded)
+    }
+
+    // MARK: - Helpers
+
+    private func diagnose(
+        _ input: String,
+        _ source: CommandSource,
+        target: String,
+        query: String,
+        url: String,
+        ok: Bool,
+        detail: String
+    ) {
+        lastDiagnostic = CommandDiagnostic(
+            source: source,
+            inputText: input,
+            detectedTargetApp: target,
+            detectedQuery: query.isEmpty ? "(boş)" : query,
+            openedURL: url,
+            succeeded: ok,
+            statusDetail: detail
+        )
     }
 
     private func respond(
         _ text: String,
         image: UIImage? = nil,
         providerBadge: String? = nil,
-        actionBadge: String? = nil
+        actionBadge: String? = nil,
+        speak: Bool = true
     ) {
         appendEntry(role: .assistant, text: text, image: image, providerBadge: providerBadge, actionBadge: actionBadge)
-        if settings.autoSpeakResponses {
+        if speak && settings.autoSpeakResponses {
             speechManager.speak(text)
         }
     }
@@ -596,18 +482,14 @@ final class JarvisCoordinator: ObservableObject {
         providerBadge: String? = nil,
         actionBadge: String? = nil
     ) {
-        entries.insert(
-            ConversationEntry(
-                role: role,
-                text: text,
-                image: image,
-                providerBadge: providerBadge,
-                actionBadge: actionBadge
-            ),
+        var updated = entries
+        updated.insert(
+            ConversationEntry(role: role, text: text, image: image, providerBadge: providerBadge, actionBadge: actionBadge),
             at: 0
         )
-        if entries.count > maxLogEntries {
-            entries.removeLast(entries.count - maxLogEntries)
+        if updated.count > maxLogEntries {
+            updated.removeLast(updated.count - maxLogEntries)
         }
+        entries = updated  // tek yayın (insert + removeLast iki ayrı objectWillChange üretiyordu)
     }
 }

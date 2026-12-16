@@ -3,6 +3,9 @@ import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var coordinator: JarvisCoordinator
+    @EnvironmentObject private var settings: SettingsStore
+    @EnvironmentObject private var speech: SpeechManager
+    @EnvironmentObject private var ble: BLEManager
     @State private var copiedPayload = false
     @State private var showCustomAISection = false
 
@@ -37,7 +40,7 @@ struct SettingsView: View {
             .navigationTitle("Ayarlar")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                coordinator.speechManager.refreshPermissions()
+                speech.refreshPermissions()
             }
         }
     }
@@ -46,12 +49,12 @@ struct SettingsView: View {
 
     private var defaultPhoneAppSection: some View {
         Section {
-            Picker("Varsayılan AI Uygulaması", selection: $coordinator.settings.defaultAIProvider) {
+            Picker("Varsayılan AI Uygulaması", selection: $settings.defaultAIProvider) {
                 ForEach(phoneAppProviders) { provider in
                     Label(provider.displayName, systemImage: provider.systemIcon)
                         .tag(provider)
                 }
-                if coordinator.settings.defaultAIProvider == .custom {
+                if settings.defaultAIProvider == .custom {
                     Label(AIProvider.custom.displayName, systemImage: AIProvider.custom.systemIcon)
                         .tag(AIProvider.custom)
                 }
@@ -69,19 +72,19 @@ struct SettingsView: View {
 
     private var shortcutAndAudioSection: some View {
         Section {
-            Toggle("Kestirmesiz Doğrudan Mod (Önerilen)", isOn: $coordinator.settings.useDirectAppBridge)
+            Toggle("Kestirmesiz Doğrudan Mod (Önerilen)", isOn: $settings.useDirectAppBridge)
                 .tint(.cyan)
 
-            Text(coordinator.settings.useDirectAppBridge
+            Text(settings.useDirectAppBridge
                  ? "Aktif: Hiçbir iOS Kestirmesi kurmadan Gemini, ChatGPT, Claude, WhatsApp, Spotify ve Haritalar doğrudan URL Scheme ile açılır."
                  : "Kapalı: Komutlar `Jarvis_Router` iOS Kestirmesine (Alarm / Notlar / Ev Otomasyonu dahil) gönderilir.")
                 .font(.caption)
                 .foregroundColor(.secondary)
 
-            Toggle("Yanıtları Kulaklığa Sesli Oku (tr-TR)", isOn: $coordinator.settings.autoSpeakResponses)
+            Toggle("Yanıtları Kulaklığa Sesli Oku (tr-TR)", isOn: $settings.autoSpeakResponses)
 
-            if !coordinator.settings.useDirectAppBridge {
-                TextField("Ana Kestirme Adı", text: $coordinator.settings.shortcutName)
+            if !settings.useDirectAppBridge {
+                TextField("Ana Kestirme Adı", text: $settings.shortcutName)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
 
@@ -142,26 +145,26 @@ struct SettingsView: View {
         Section {
             permissionRow(
                 title: "Bluetooth (Kerem_Meta_BLE)",
-                granted: coordinator.bleManager.connectionState != .unauthorized,
-                detail: coordinator.bleManager.isSimulationMode
+                granted: ble.connectionState != .unauthorized,
+                detail: ble.isSimulationMode
                     ? "Simülasyon Modu Aktif"
-                    : coordinator.bleManager.connectionState.label
+                    : ble.connectionState.label
             )
 
             permissionRow(
                 title: "Mikrofon",
-                granted: coordinator.speechManager.microphoneAuthorized,
-                detail: coordinator.speechManager.microphoneAuthorized ? "İzin Verildi" : "İzin Gerekli"
+                granted: speech.microphoneAuthorized,
+                detail: speech.microphoneAuthorized ? "İzin Verildi" : "İzin Gerekli"
             )
 
             permissionRow(
                 title: "Türkçe Konuşma Tanıma",
-                granted: coordinator.speechManager.speechAuthorized,
-                detail: coordinator.speechManager.speechAuthorized ? "İzin Verildi" : "İzin Gerekli"
+                granted: speech.speechAuthorized,
+                detail: speech.speechAuthorized ? "İzin Verildi" : "İzin Gerekli"
             )
 
             Button {
-                Task { await coordinator.speechManager.requestPermissions() }
+                Task { await speech.requestPermissions() }
             } label: {
                 Label("Mikrofon ve Konuşma İznini İste", systemImage: "checkmark.shield")
             }
@@ -184,22 +187,22 @@ struct SettingsView: View {
         Section {
             DisclosureGroup(isExpanded: $showCustomAISection) {
                 Toggle("Varsayılan olarak Özel AI kullan", isOn: Binding(
-                    get: { coordinator.settings.defaultAIProvider == .custom },
+                    get: { settings.defaultAIProvider == .custom },
                     set: { enabled in
-                        coordinator.settings.defaultAIProvider = enabled ? .custom : .gemini
+                        settings.defaultAIProvider = enabled ? .custom : .gemini
                     }
                 ))
 
-                TextField("Base URL (ör. http://192.168.1.50:11434/v1)", text: $coordinator.settings.customAIBaseURL)
+                TextField("Base URL (ör. http://192.168.1.50:11434/v1)", text: $settings.customAIBaseURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
 
-                TextField("Model Adı (ör. llava / gpt-4o-mini)", text: $coordinator.settings.customAIModel)
+                TextField("Model Adı (ör. llava / gpt-4o-mini)", text: $settings.customAIModel)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
 
-                SecureField("API Anahtarı (Keychain'de saklanır)", text: $coordinator.settings.customAIAPIKey)
+                SecureField("API Anahtarı (Keychain'de saklanır)", text: $settings.customAIAPIKey)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
 

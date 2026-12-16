@@ -10,6 +10,7 @@
 #include "gallery.h"
 #include "imu.h"
 #include "power.h"
+#include "selftest.h"
 #include "storage.h"
 #include "video_rec.h"
 #include "wake_word.h"
@@ -125,10 +126,12 @@ void setup() {
   button_begin();
   imu_begin();
   sd_ensure();
-  cam_probe();  // sensörü bul, standby'a al
+  cam_load_orientation();  // NVS'deki vflip/hmirror (self-test 'f'/'m' ile ayarlanır)
+  cam_probe();             // sensörü bul, standby'a al
   ble_begin(post_command);
   wake_word_begin(&s_wakeModel, on_wake_word);
   // Wi-Fi hiç başlatılmaz; yalnızca 0x13 ile gallery_start() açar.
+  selftest_print_help();
 }
 
 void loop() {
@@ -138,6 +141,7 @@ void loop() {
     default: break;
   }
   wake_word_poll_test_inputs();
+  selftest_poll();  // seri: t / f / m / w / h
 
   uint8_t c;
   while (xQueueReceive(s_cmdQueue, &c, 0) == pdTRUE) handle_command(c);

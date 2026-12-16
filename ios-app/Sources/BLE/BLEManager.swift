@@ -28,37 +28,33 @@ final class BLEManager: NSObject, ObservableObject {
     @Published private(set) var connectionState: BLEConnectionState = .disconnected
     @Published private(set) var deviceStatus = DeviceStatus()
     @Published private(set) var imageTransferProgress: Double? = nil
-    @Published private(set) var lastCapturedImage: UIImage? = nil
-    @Published private(set) var lastCapturedJPEG: Data? = nil
-    @Published private(set) var rssi: Int? = nil
 
-    /// Sanal Gözlük Modu (ESP32 donanımı olmadan BLE 0x01 / 0x10 / 0x11 / 0x12 / 0x13 / 0x14 akışını test eder)
+    /// Sanal Gözlük Modu: ESP32 olmadan 0x01 / 0x10-0x14 akışını test eder.
+    /// Açıkken CoreBluetooth tamamen boşta kalır: tarama yok, bekleyen bağlantı yok, yeniden bağlanma yok.
     @Published var isSimulationMode: Bool = false {
         didSet {
-            UserDefaults.standard.set(isSimulationMode, forKey: simulationModeKey)
+            guard oldValue != isSimulationMode else { return }
+            UserDefaults.standard.set(isSimulationMode, forKey: Self.simulationModeKey)
             if isSimulationMode {
-                stopScanning()
+                shutdownPhysicalBLE()
                 deviceStatus.statusTitle = "Sanal Gözlük Aktif"
-                deviceStatus.statusDetail = "Simülasyon modu açık (BLE taraması durduruldu)"
+                deviceStatus.statusDetail = "Simülasyon modu açık (BLE taraması ve yeniden bağlanma durduruldu)"
             } else {
-                deviceStatus.statusTitle = connectionState.isConnected ? "Hazır" : "Bağlantı Bekleniyor"
-                deviceStatus.statusDetail = connectionState.label
+                deviceStatus.statusTitle = "Bağlantı Bekleniyor"
+                deviceStatus.statusDetail = "Kerem_Meta_BLE aranıyor"
+                ensureCentralManager()
                 startAutoConnect()
             }
         }
     }
 
-    var isEffectivelyConnected: Bool {
-        isSimulationMode || connectionState.isConnected
-    }
-
     // Event hooks for JarvisCoordinator
     var onWakeWordReceived: (() -> Void)?
     var onStatusEventReceived: ((BLEEventCode, Data) -> Void)?
-    var onImageAssembled: ((AssembledImageResult) -> Void)?
     var onErrorMessage: ((String) -> Void)?
 
-    private var centralManager: CBCentralManager!
+    /// Yalnızca fiziksel mod gerektiğinde oluşturulur (sanal modda Bluetooth izni / güç uyarısı tetiklenmez).
+    private var centralManager: CBCentralManager?
     private var connectedPeripheral: CBPeripheral?
     private var eventNotifyChar: CBCharacteristic?
     private var commandWriteChar: CBCharacteristic?
@@ -67,61 +63,50 @@ final class BLEManager: NSObject, ObservableObject {
     private let imageAssembler = BLEImageAssembler()
     private var pendingImageContinuation: CheckedContinuation<AssembledImageResult, Error>?
     private var imageTimeoutTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
 
-    private let lastPeripheralKey = "keremmeta.ble.lastPeripheralUUID"
-    private let simulationModeKey = "keremmeta.ble.simulationMode"
+    private static let lastPeripheralKey = "keremmeta.ble.lastPeripheralUUID"
+    private static let simulationModeKey = "keremmeta.ble.simulationMode"
+    private static let retryDelayNanos: UInt64 = 3_000_000_000
+    private static let connectOptions: [String: Any] = [
+        CBConnectPeripheralOptionNotifyOnConnectionKey: true,
+        CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
+    ]
 
     override init() {
         super.init()
-        self.isSimulationMode = UserDefaults.standard.bool(forKey: simulationModeKey)
-        centralManager = CBCentralManager(
-            delegate: self,
-            queue: nil,
-            options: [
-                CBCentralManagerOptionShowPowerAlertKey: true,
-                CBCentralManagerOptionRestoreIdentifierKey: BLEConstants.restoreIdentifier
-            ]
-        )
+        // init içinde didSet çalışmaz: durum burada elle kurulur
+        isSimulationMode = UserDefaults.standard.bool(forKey: Self.simulationModeKey)
         if isSimulationMode {
             deviceStatus.statusTitle = "Sanal Gözlük Aktif"
             deviceStatus.statusDetail = "Simülasyon modu açık (donanım gerekmez)"
+        } else {
+            ensureCentralManager()
         }
     }
 
     // MARK: - Public Controls
 
-    func stopScanning() {
-        if centralManager != nil, centralManager.state == .poweredOn, centralManager.isScanning {
-            centralManager.stopScan()
-        }
-    }
-
     func startAutoConnect() {
-        // Sanal Gözlük Modu açıkken sürekli BLE taraması yapma (UI akıcılığı ve pil için)
-        if isSimulationMode {
-            stopScanning()
-            return
-        }
-        guard centralManager.state == .poweredOn else { return }
+        guard !isSimulationMode, let central = centralManager, central.state == .poweredOn else { return }
+        if let p = connectedPeripheral, p.state == .connected || p.state == .connecting { return }
 
-        let alreadyConnected = centralManager.retrieveConnectedPeripherals(withServices: [BLEConstants.serviceUUID])
-        if let peripheral = alreadyConnected.first {
-            connect(to: peripheral)
-            return
+        let known = central.retrieveConnectedPeripherals(withServices: [BLEConstants.serviceUUID]).first
+            ?? UserDefaults.standard.string(forKey: Self.lastPeripheralKey)
+                .flatMap(UUID.init(uuidString:))
+                .flatMap { central.retrievePeripherals(withIdentifiers: [$0]).first }
+        if let known {
+            connect(to: known)  // bekleyen bağlantı: cihaz menzile girince iOS tamamlar
         }
-
-        if let uuidString = UserDefaults.standard.string(forKey: lastPeripheralKey),
-           let uuid = UUID(uuidString: uuidString),
-           let known = centralManager.retrievePeripherals(withIdentifiers: [uuid]).first {
-            connectionState = .reconnecting
-            connect(to: known)
+        if !central.isScanning {
+            central.scanForPeripherals(
+                withServices: [BLEConstants.serviceUUID],
+                options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+            )
         }
-
-        connectionState = .scanning
-        centralManager.scanForPeripherals(
-            withServices: [BLEConstants.serviceUUID],
-            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
-        )
+        if connectionState != .connecting {
+            connectionState = .scanning
+        }
     }
 
     func reconnect() {
@@ -130,9 +115,13 @@ final class BLEManager: NSObject, ObservableObject {
             deviceStatus.statusDetail = "Simülasyon bağlantısı yenilendi"
             return
         }
-        if let peripheral = connectedPeripheral {
-            centralManager.cancelPeripheralConnection(peripheral)
+        retryTask?.cancel()
+        if let central = centralManager, let p = connectedPeripheral {
+            connectedPeripheral = nil  // didDisconnect bu cihazı otomatik yeniden bağlamasın
+            central.cancelPeripheralConnection(p)
         }
+        clearCharacteristics()
+        connectionState = .disconnected
         startAutoConnect()
     }
 
@@ -158,8 +147,7 @@ final class BLEManager: NSObject, ObservableObject {
 
     @discardableResult
     func sendCommand(_ command: BLECommandCode, extraPayload: Data = Data()) -> Bool {
-        // Sanal Gözlük Modu: fiziksel BLE olmadan komutları simüle et
-        if isSimulationMode && !connectionState.isConnected {
+        if isSimulationMode {
             handleSimulatedCommand(command)
             return true
         }
@@ -192,6 +180,86 @@ final class BLEManager: NSObject, ObservableObject {
         return true
     }
 
+    /// Sends 0x10 and awaits reassembled JPEG frame from CHAR_IMAGE_STREAM (...def3).
+    func requestVisualFrame(timeoutSeconds: TimeInterval = 18.0) async throws -> AssembledImageResult {
+        let canUsePhysical = connectedPeripheral?.state == .connected && commandWriteChar != nil
+        guard isSimulationMode || canUsePhysical else {
+            throw BLEManagerError.notConnected
+        }
+
+        failPendingImageTransfer(with: BLEManagerError.transferFailed("Yeni kare isteği başlatıldı."))
+
+        imageAssembler.reset()
+        imageTransferProgress = 0.0
+
+        return try await withCheckedThrowingContinuation { continuation in
+            self.pendingImageContinuation = continuation
+
+            if !self.sendCommand(.requestVisualAIFrame) {
+                self.failPendingImageTransfer(with: BLEManagerError.characteristicUnavailable)
+                return
+            }
+
+            self.imageTimeoutTask?.cancel()
+            self.imageTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.failPendingImageTransfer(with: BLEManagerError.imageTransferTimeout)
+            }
+        }
+    }
+
+    // MARK: - Internal Helpers
+
+    private func ensureCentralManager() {
+        guard centralManager == nil else { return }
+        centralManager = CBCentralManager(
+            delegate: self,
+            queue: nil,
+            options: [
+                CBCentralManagerOptionShowPowerAlertKey: true,
+                CBCentralManagerOptionRestoreIdentifierKey: BLEConstants.restoreIdentifier
+            ]
+        )
+    }
+
+    /// Sanal moda geçerken: taramayı durdur, bekleyen/aktif bağlantıyı iptal et, yeniden deneme zamanlayıcısını kapat.
+    private func shutdownPhysicalBLE() {
+        retryTask?.cancel()
+        retryTask = nil
+        if let central = centralManager, central.state == .poweredOn {
+            if central.isScanning { central.stopScan() }
+            if let p = connectedPeripheral { central.cancelPeripheralConnection(p) }
+        }
+        connectedPeripheral = nil
+        clearCharacteristics()
+        failPendingImageTransfer(with: BLEManagerError.notConnected)
+        connectionState = .disconnected
+    }
+
+    private func clearCharacteristics() {
+        eventNotifyChar = nil
+        commandWriteChar = nil
+        imageStreamChar = nil
+    }
+
+    private func scheduleRetry() {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.retryDelayNanos)
+            guard !Task.isCancelled, let self, !self.isSimulationMode else { return }
+            self.startAutoConnect()
+        }
+    }
+
+    private func connect(to peripheral: CBPeripheral) {
+        guard let central = centralManager else { return }
+        connectedPeripheral = peripheral
+        peripheral.delegate = self
+        connectionState = .connecting
+        central.connect(peripheral, options: Self.connectOptions)
+    }
+
     private func handleSimulatedCommand(_ command: BLECommandCode) {
         switch command {
         case .captureSDPhoto:
@@ -220,48 +288,6 @@ final class BLEManager: NSObject, ObservableObject {
         }
     }
 
-    /// Sends 0x10 and awaits reassembled JPEG frame from CHAR_IMAGE_STREAM (...def3).
-    func requestVisualFrame(timeoutSeconds: TimeInterval = 18.0) async throws -> AssembledImageResult {
-        let canUsePhysical = (connectedPeripheral?.state == .connected && commandWriteChar != nil)
-        guard canUsePhysical || isSimulationMode else {
-            throw BLEManagerError.notConnected
-        }
-
-        failPendingImageTransfer(with: BLEManagerError.transferFailed("Yeni kare isteği başlatıldı."))
-
-        imageAssembler.reset()
-        imageTransferProgress = 0.0
-
-        return try await withCheckedThrowingContinuation { continuation in
-            self.pendingImageContinuation = continuation
-
-            let sent = self.sendCommand(.requestVisualAIFrame)
-            if !sent {
-                self.failPendingImageTransfer(with: BLEManagerError.characteristicUnavailable)
-                return
-            }
-
-            self.imageTimeoutTask?.cancel()
-            self.imageTimeoutTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-                guard !Task.isCancelled else { return }
-                self?.failPendingImageTransfer(with: BLEManagerError.imageTransferTimeout)
-            }
-        }
-    }
-
-    // MARK: - Internal Helpers
-
-    private func connect(to peripheral: CBPeripheral) {
-        connectedPeripheral = peripheral
-        peripheral.delegate = self
-        connectionState = .connecting
-        centralManager.connect(peripheral, options: [
-            CBConnectPeripheralOptionNotifyOnConnectionKey: true,
-            CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
-        ])
-    }
-
     private func failPendingImageTransfer(with error: Error) {
         imageTimeoutTask?.cancel()
         imageTimeoutTask = nil
@@ -277,30 +303,31 @@ final class BLEManager: NSObject, ObservableObject {
             return
         }
 
-        deviceStatus.lastEventCode = rawCode
-        deviceStatus.lastEventDate = Date()
+        var status = deviceStatus  // tek yayın: alanlar tek tek değişince 4 ayrı objectWillChange oluyordu
+        status.lastEventCode = rawCode
+        status.lastEventDate = Date()
 
         switch event {
         case .wakeWordHeyJarvis:
-            deviceStatus.statusTitle = "Hey Jarvis Algılandı"
-            deviceStatus.statusDetail = "Türkçe sesli komut dinleniyor (0x01)"
-            onWakeWordReceived?()
-
+            status.statusTitle = "Hey Jarvis Algılandı"
+            status.statusDetail = "Türkçe sesli komut dinleniyor (0x01)"
         case .photoSaved:
-            deviceStatus.statusTitle = "Fotoğraf Kaydedildi"
-            deviceStatus.statusDetail = "SD karta yeni fotoğraf yazıldı (0x02)"
-            onStatusEventReceived?(event, data)
-
+            status.statusTitle = "Fotoğraf Kaydedildi"
+            status.statusDetail = "SD karta yeni fotoğraf yazıldı (0x02)"
         case .videoStarted:
-            deviceStatus.isRecordingVideo = true
-            deviceStatus.statusTitle = "Video Kaydı Başladı"
-            deviceStatus.statusDetail = "SD karta MJPEG AVI + IMU kaydediliyor (0x03)"
-            onStatusEventReceived?(event, data)
-
+            status.isRecordingVideo = true
+            status.statusTitle = "Video Kaydı Başladı"
+            status.statusDetail = "SD karta MJPEG AVI + IMU kaydediliyor (0x03)"
         case .videoStopped:
-            deviceStatus.isRecordingVideo = false
-            deviceStatus.statusTitle = "Video Kaydı Durduruldu"
-            deviceStatus.statusDetail = "Video kaydı sonlandırıldı (0x04)"
+            status.isRecordingVideo = false
+            status.statusTitle = "Video Kaydı Durduruldu"
+            status.statusDetail = "Video kaydı sonlandırıldı (0x04)"
+        }
+        deviceStatus = status
+
+        if event == .wakeWordHeyJarvis {
+            onWakeWordReceived?()
+        } else {
             onStatusEventReceived?(event, data)
         }
     }
@@ -326,14 +353,10 @@ final class BLEManager: NSObject, ObservableObject {
             imageTimeoutTask?.cancel()
             imageTimeoutTask = nil
             imageTransferProgress = nil
-            lastCapturedImage = result.image
-            lastCapturedJPEG = result.jpegData
-
             if let continuation = pendingImageContinuation {
                 pendingImageContinuation = nil
                 continuation.resume(returning: result)
             }
-            onImageAssembled?(result)
 
         case .failed(let error):
             failPendingImageTransfer(with: error)
@@ -343,10 +366,12 @@ final class BLEManager: NSObject, ObservableObject {
 }
 
 // MARK: - CBCentralManagerDelegate
+// queue: nil -> tüm callback'ler ana kuyrukta gelir. Sanal moddayken hiçbiri bağlantı başlatmaz.
 
 extension BLEManager: CBCentralManagerDelegate {
     nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
         Task { @MainActor in
+            guard !self.isSimulationMode else { return }
             switch central.state {
             case .poweredOn:
                 self.startAutoConnect()
@@ -366,6 +391,7 @@ extension BLEManager: CBCentralManagerDelegate {
             return
         }
         Task { @MainActor in
+            guard !self.isSimulationMode else { return }
             self.connectedPeripheral = restored
             restored.delegate = self
             if restored.state == .connected {
@@ -388,25 +414,34 @@ extension BLEManager: CBCentralManagerDelegate {
         let advertisedName = localName ?? peripheral.name ?? ""
         let advertisedServices = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
 
-        let matchesName = advertisedName == BLEConstants.targetDeviceName
-        let matchesService = advertisedServices.contains(BLEConstants.serviceUUID)
-
-        guard matchesName || matchesService else { return }
+        guard advertisedName == BLEConstants.targetDeviceName || advertisedServices.contains(BLEConstants.serviceUUID) else {
+            return
+        }
 
         Task { @MainActor in
-            self.rssi = RSSI.intValue
-            self.centralManager.stopScan()
-            UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: self.lastPeripheralKey)
+            guard !self.isSimulationMode else { return }
+            central.stopScan()
+            UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: Self.lastPeripheralKey)
+            if let current = self.connectedPeripheral {
+                if current.identifier == peripheral.identifier, current.state != .disconnected { return }
+                central.cancelPeripheralConnection(current)  // eski (bayat) bekleyen bağlantıyı bırak
+            }
             self.connect(to: peripheral)
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
+            guard !self.isSimulationMode else {
+                central.cancelPeripheralConnection(peripheral)
+                return
+            }
+            self.retryTask?.cancel()
+            if central.isScanning { central.stopScan() }
             self.connectionState = .connected
             self.deviceStatus.statusTitle = "Bağlı"
             self.deviceStatus.statusDetail = "\(BLEConstants.targetDeviceName) servisleri keşfediliyor..."
-            UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: self.lastPeripheralKey)
+            UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: Self.lastPeripheralKey)
             peripheral.discoverServices([BLEConstants.serviceUUID])
         }
     }
@@ -417,8 +452,9 @@ extension BLEManager: CBCentralManagerDelegate {
         error: Error?
     ) {
         Task { @MainActor in
+            guard !self.isSimulationMode else { return }
             self.connectionState = .reconnecting
-            self.startAutoConnect()
+            self.scheduleRetry()  // anında tekrar denemek sıkı bir döngüye giriyordu: 3 sn bekle
         }
     }
 
@@ -428,20 +464,14 @@ extension BLEManager: CBCentralManagerDelegate {
         error: Error?
     ) {
         Task { @MainActor in
-            self.eventNotifyChar = nil
-            self.commandWriteChar = nil
-            self.imageStreamChar = nil
+            // Sanal mod veya bilerek bırakılan (reconnect/shutdown) cihaz: yeniden bağlanma yok
+            guard !self.isSimulationMode, peripheral.identifier == self.connectedPeripheral?.identifier else { return }
+            self.clearCharacteristics()
             self.failPendingImageTransfer(with: BLEManagerError.notConnected)
             self.connectionState = .reconnecting
-            if !self.isSimulationMode {
-                self.deviceStatus.statusTitle = "Bağlantı Koptu"
-                self.deviceStatus.statusDetail = "Arka planda yeniden bağlanılıyor..."
-            }
-
-            self.centralManager.connect(peripheral, options: [
-                CBConnectPeripheralOptionNotifyOnConnectionKey: true,
-                CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
-            ])
+            self.deviceStatus.statusTitle = "Bağlantı Koptu"
+            self.deviceStatus.statusDetail = "Gözlük menzile girince otomatik bağlanacak"
+            central.connect(peripheral, options: Self.connectOptions)  // zaman aşımsız bekleyen bağlantı (döngü değil)
         }
     }
 }

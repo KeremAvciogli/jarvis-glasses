@@ -190,12 +190,21 @@ enum JarvisIntent {
     case visualAI(prompt: String, provider: AIProvider, isTemporaryOverride: Bool)
     case appAction(AppActionPayload)
     case aiChat(prompt: String, provider: AIProvider, isTemporaryOverride: Bool)
+    /// Yalnızca "Hey Jarvis" gibi içeriksiz komut: hiçbir uygulama açılmaz
+    case ignored(reason: String)
 }
 
 // MARK: - Live Diagnostic Model
 
+enum CommandSource: String, Equatable {
+    case voice = "Duyulan"
+    case typed = "Yazılan"
+    case system = "Test"
+}
+
 struct CommandDiagnostic: Equatable {
     let timestamp: Date
+    let source: CommandSource
     let inputText: String
     let detectedTargetApp: String
     let detectedQuery: String
@@ -205,6 +214,7 @@ struct CommandDiagnostic: Equatable {
 
     init(
         timestamp: Date = Date(),
+        source: CommandSource = .system,
         inputText: String,
         detectedTargetApp: String,
         detectedQuery: String,
@@ -213,6 +223,7 @@ struct CommandDiagnostic: Equatable {
         statusDetail: String
     ) {
         self.timestamp = timestamp
+        self.source = source
         self.inputText = inputText
         self.detectedTargetApp = detectedTargetApp
         self.detectedQuery = detectedQuery

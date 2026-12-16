@@ -1,531 +1,427 @@
 import SwiftUI
 
+/// Ana ekran: 4 sade blok. Her blok yalnızca kendi okuduğu nesneyi gözler; ör. canlı transkript
+/// değişince sadece komut bloğu yeniden çizilir (DashboardView'ın kendisi hiçbir nesneyi gözlemez).
 struct DashboardView: View {
-    @EnvironmentObject private var coordinator: JarvisCoordinator
-    @State private var manualCommandText: String = ""
-
-    private let cardBackground = Color(white: 0.11)
-    private let borderColor = Color.white.opacity(0.08)
-
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    oneTapSetupCard
-                    connectionAndStatusCards
-                    simulationModeCard
-                    actionButtonsSection
-                    liveActivityBanner
-                    writtenCommandTestCard
-                    lastDiagnosticCard
-                    conversationFeedSection
+                    SetupBlock()        // (a) Tek Tıkla Hazırla
+                    CommandBlock()      // (b) Sesli + Yazılı Komut
+                    DiagnosticBlock()   // (c) Son İşlem Teşhisi
+                    GlassesBlock()      // (d) Sanal Gözlük / BLE
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(Color.black.ignoresSafeArea())
             .navigationTitle("KeremMeta Jarvis")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    activeAIBadge
-                }
+                ToolbarItem(placement: .navigationBarTrailing) { ActiveAIBadge() }
             }
         }
     }
+}
 
-    // MARK: - Header Badge
+// MARK: - Shared Styling
 
-    private var activeAIBadge: some View {
-        let provider = coordinator.activeTemporaryProvider ?? coordinator.settings.defaultAIProvider
-        return HStack(spacing: 5) {
-            Image(systemName: provider.systemIcon)
-                .font(.caption2)
-            Text(provider.shortBadge)
-                .font(.caption.weight(.semibold))
+private extension View {
+    func card(border: Color = Color.white.opacity(0.08)) -> some View {
+        padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.11)))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(border, lineWidth: 1))
+    }
+}
+
+private struct BlockTitle: View {
+    let text: String
+    let icon: String
+
+    var body: some View {
+        Label(text, systemImage: icon)
+            .font(.caption.weight(.semibold))
+            .foregroundColor(.secondary)
+            .textCase(.uppercase)
+    }
+}
+
+private struct ActiveAIBadge: View {
+    @EnvironmentObject private var coordinator: JarvisCoordinator
+    @EnvironmentObject private var settings: SettingsStore
+
+    var body: some View {
+        let temporary = coordinator.activeTemporaryProvider
+        let provider = temporary ?? settings.defaultAIProvider
+        HStack(spacing: 5) {
+            Image(systemName: provider.systemIcon).font(.caption2)
+            Text(provider.shortBadge).font(.caption.weight(.semibold))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(
-            Capsule()
-                .fill(coordinator.activeTemporaryProvider != nil ? Color.orange.opacity(0.25) : Color.cyan.opacity(0.2))
-        )
-        .foregroundColor(coordinator.activeTemporaryProvider != nil ? .orange : .cyan)
+        .background(Capsule().fill(temporary != nil ? Color.orange.opacity(0.25) : Color.cyan.opacity(0.2)))
+        .foregroundColor(temporary != nil ? .orange : .cyan)
     }
+}
 
-    // MARK: - One-Tap Automatic Setup Card
+// MARK: - (a) Tek Tıkla Hazırla
 
-    private var oneTapSetupCard: some View {
+private struct SetupBlock: View {
+    @EnvironmentObject private var coordinator: JarvisCoordinator
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 coordinator.runOneTapSetup()
             } label: {
                 HStack(spacing: 10) {
                     if coordinator.isRunningOneTapSetup {
-                        ProgressView()
-                            .tint(.black)
+                        ProgressView().tint(.black)
                     } else {
                         Image(systemName: coordinator.oneTapSetupCompleted ? "checkmark.seal.fill" : "wand.and.stars")
                             .font(.headline)
                     }
-
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Tek Tıkla Her Şeyi Kur & Hazırla")
-                            .font(.subheadline.bold())
-                        Text("İzinler • Sanal Gözlük • Doğrudan Köprü • CRC-16 Testi")
-                            .font(.caption2)
-                            .opacity(0.85)
+                        Text("Tek Tıkla Hazırla").font(.subheadline.bold())
+                        Text("İzinler • Sanal Gözlük • Doğrudan Köprü • CRC-16").font(.caption2).opacity(0.85)
                     }
-
                     Spacer()
-
-                    Image(systemName: "chevron.right")
-                        .font(.caption.bold())
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 13)
                 .frame(maxWidth: .infinity)
-                .background(
-                    LinearGradient(
-                        colors: coordinator.oneTapSetupCompleted
-                            ? [Color.green, Color.cyan]
-                            : [Color.cyan, Color(red: 0.15, green: 0.55, blue: 0.95)],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
+                .background(RoundedRectangle(cornerRadius: 14).fill(coordinator.oneTapSetupCompleted ? Color.green : Color.cyan))
                 .foregroundColor(.black)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
             }
             .disabled(coordinator.isRunningOneTapSetup)
 
-            if !coordinator.setupSteps.isEmpty {
-                VStack(alignment: .leading, spacing: 7) {
-                    ForEach(coordinator.setupSteps) { step in
-                        HStack(alignment: .top, spacing: 8) {
-                            stepIcon(for: step.state)
-                                .frame(width: 18, height: 18)
-
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(step.title)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.white)
-                                Text(step.detail)
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                        }
+            ForEach(coordinator.setupSteps) { step in
+                HStack(alignment: .top, spacing: 8) {
+                    StepIcon(state: step.state).frame(width: 18, height: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(step.title).font(.caption.weight(.semibold)).foregroundColor(.white)
+                        Text(step.detail).font(.caption2).foregroundColor(.secondary)
                     }
                 }
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 12).fill(cardBackground))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(borderColor, lineWidth: 1))
             }
         }
     }
+}
 
-    @ViewBuilder
-    private func stepIcon(for state: SetupStepState) -> some View {
+private struct StepIcon: View {
+    let state: SetupStepState
+
+    var body: some View {
         switch state {
-        case .pending:
-            Image(systemName: "circle")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        case .running:
-            ProgressView()
-                .scaleEffect(0.7)
-        case .success:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundColor(.green)
-        case .warning:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundColor(.orange)
+        case .pending: Image(systemName: "circle").font(.caption).foregroundColor(.secondary)
+        case .running: ProgressView().scaleEffect(0.7)
+        case .success: Image(systemName: "checkmark.circle.fill").font(.caption).foregroundColor(.green)
+        case .warning: Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundColor(.orange)
         }
     }
+}
 
-    // MARK: - BLE & Glasses Status Cards
+// MARK: - (b) Sesli + Yazılı Komut
 
-    private var connectionAndStatusCards: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                Circle()
-                    .fill(bleIndicatorColor)
-                    .frame(width: 12, height: 12)
+private struct CommandBlock: View {
+    @EnvironmentObject private var coordinator: JarvisCoordinator
+    @EnvironmentObject private var speech: SpeechManager
+    @State private var text = ""
+    @FocusState private var fieldFocused: Bool
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(connectionHeadline)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
-                    Text("Ses Yolu: \(coordinator.speechManager.activeAudioRoute)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
+    private let samples = [
+        "spotifyda tarkan aç",
+        "Gemini'ye bugün hava nasıl sor",
+        "ChatGPT'ye kuantum nedir sor",
+        "Claude'a kısa bir şiir yaz",
+        "WhatsApp'tan anneme geliyorum diye mesaj at"
+    ]
 
-                Spacer()
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-                Button {
-                    coordinator.bleManager.reconnect()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(8)
-                        .background(Circle().fill(Color.white.opacity(0.08)))
-                }
-                .foregroundColor(.cyan)
-                .accessibilityLabel("Yeniden Bağlan")
-            }
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 16).fill(cardBackground))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(borderColor, lineWidth: 1))
-
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(coordinator.bleManager.deviceStatus.statusTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.white)
-
-                        if coordinator.bleManager.deviceStatus.isRecordingVideo {
-                            Text("REC")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.red))
-                                .foregroundColor(.white)
-                        }
-                    }
-
-                    Text(coordinator.bleManager.deviceStatus.statusDetail)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                Spacer()
-
-                if let code = coordinator.bleManager.deviceStatus.lastEventCode {
-                    Text(String(format: "0x%02X", code))
-                        .font(.caption.monospaced().weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
-                        .foregroundColor(.cyan)
-                }
-            }
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 16).fill(cardBackground))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(borderColor, lineWidth: 1))
-        }
-    }
-
-    // MARK: - Virtual Glasses Simulation Mode
-
-    private var simulationModeCard: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle(isOn: Binding(
-                get: { coordinator.bleManager.isSimulationMode },
-                set: { coordinator.bleManager.isSimulationMode = $0 }
-            )) {
-                HStack(spacing: 8) {
-                    Image(systemName: "eyeglasses")
-                        .foregroundColor(.purple)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Sanal Gözlük Modu (Simülasyon)")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.white)
-                        Text("Açıkken BLE taraması durur; ESP32 olmadan test edilir")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
+            HStack {
+                BlockTitle(text: "Komut", icon: "mic")
+                Spacer()
+                if coordinator.isProcessingCommand { ProgressView().scaleEffect(0.8) }
+                if speech.isSpeaking {
+                    Button("Sesi Sustur") { speech.stopSpeaking() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.orange)
                 }
             }
-            .tint(.purple)
 
-            if coordinator.bleManager.isSimulationMode {
-                HStack(spacing: 10) {
-                    Button {
-                        coordinator.triggerSimulatedWakeWord()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: coordinator.speechManager.isListening ? "stop.fill" : "waveform.circle.fill")
-                            Text(coordinator.speechManager.isListening ? "Bitir & Çalıştır" : "Sanal Hey Jarvis (0x01)")
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.purple.opacity(0.28)))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.purple.opacity(0.6), lineWidth: 1))
-                        .foregroundColor(.white)
-                    }
-
-                    Button {
-                        coordinator.runSimulatedVisualAITest()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "eye.circle.fill")
-                            Text("Sanal Görsel AI (0x10)")
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.24)))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.6), lineWidth: 1))
-                        .foregroundColor(.white)
-                    }
-                    .disabled(coordinator.isProcessingCommand)
-                }
-            }
-        }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 16).fill(cardBackground))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(coordinator.bleManager.isSimulationMode ? Color.purple.opacity(0.5) : borderColor, lineWidth: 1)
-        )
-    }
-
-    // MARK: - Primary Action Buttons
-
-    private var actionButtonsSection: some View {
-        HStack(spacing: 12) {
             Button {
-                coordinator.triggerHeyJarvisTest()
+                fieldFocused = false
+                coordinator.toggleVoiceCommand()
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: coordinator.speechManager.isListening ? "stop.circle.fill" : "mic.fill")
-                        .font(.headline)
-                    Text(coordinator.speechManager.isListening ? "Dinlemeyi Bitir ve Çalıştır" : "Hey Jarvis Test")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .background(
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(coordinator.speechManager.isListening ? Color.red.opacity(0.9) : Color.cyan)
+                Label(
+                    speech.isListening ? "Durdur ve Çalıştır" : "Sesli Komut (tr-TR)",
+                    systemImage: speech.isListening ? "stop.circle.fill" : "mic.fill"
                 )
-                .foregroundColor(coordinator.speechManager.isListening ? .white : .black)
-            }
-
-            Button {
-                coordinator.captureInstantFrame()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "camera.viewfinder")
-                        .font(.headline)
-                    Text("Anlık Kare Çek")
-                        .font(.subheadline.weight(.semibold))
-                }
+                .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.12)))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.cyan.opacity(0.45), lineWidth: 1))
-                .foregroundColor(.white)
+                .background(RoundedRectangle(cornerRadius: 14).fill(speech.isListening ? Color.red.opacity(0.9) : Color.cyan))
+                .foregroundColor(speech.isListening ? .white : .black)
             }
-            .disabled(coordinator.isProcessingCommand)
-        }
-    }
 
-    // MARK: - Live Speech & BLE Image Stream Banner
-
-    @ViewBuilder
-    private var liveActivityBanner: some View {
-        if coordinator.speechManager.isListening {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "waveform")
+            if speech.isListening {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Dinleniyor • \(String(format: "%.1f", SpeechManager.silenceTimeout)) sn sessizlik veya \(Int(SpeechManager.maxListenDuration)) sn sonra çalışır")
+                        .font(.caption2)
                         .foregroundColor(.cyan)
-                    Text("Türkçe Komut Dinleniyor (1.5sn sessizlik / 8sn max)...")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.cyan)
-                    Spacer()
-                }
 
-                Text(coordinator.speechManager.liveTranscript.isEmpty ? "Konuşmanız bekleniyor..." : coordinator.speechManager.liveTranscript)
-                    .font(.body)
-                    .foregroundColor(.white)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.12))
+                            Capsule()
+                                .fill(Color.cyan)
+                                .frame(width: max(6, geo.size.width * CGFloat(speech.audioLevel)))
+                                .animation(.linear(duration: 0.1), value: speech.audioLevel)
+                        }
+                    }
+                    .frame(height: 5)
 
-                Button {
-                    coordinator.finishListeningAndRun()
-                } label: {
-                    Label("Dinlemeyi Bitir ve Çalıştır", systemImage: "play.fill")
-                        .font(.caption.bold())
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.red.opacity(0.85)))
+                    Text(speech.liveTranscript.isEmpty ? "Konuşmanız bekleniyor..." : speech.liveTranscript)
+                        .font(.body)
                         .foregroundColor(.white)
                 }
             }
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.cyan.opacity(0.12)))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.cyan.opacity(0.35), lineWidth: 1))
-        }
-
-        if let progress = coordinator.bleManager.imageTransferProgress {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("BLE Görüntü Akışı Alınıyor...")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.orange)
-                    Spacer()
-                    Text("\(Int(progress * 100))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundColor(.orange)
-                }
-                ProgressView(value: progress)
-                    .tint(.orange)
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.orange.opacity(0.12)))
-        }
-    }
-
-    // MARK: - Written Command Test Row
-
-    private var writtenCommandTestCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Yazılı Komut Testi")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(.secondary)
-                .textCase(.uppercase)
 
             HStack(spacing: 8) {
-                TextField("ör. spotifyda tarkan aç", text: $manualCommandText)
-                    .textFieldStyle(.plain)
+                TextField("ör. spotifyda tarkan aç", text: $text)
+                    .focused($fieldFocused)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.send)
+                    .onSubmit(send)
                     .font(.subheadline)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.5)))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(borderColor, lineWidth: 1))
-                    .onSubmit { sendManualCommand() }
 
-                Button(action: sendManualCommand) {
+                Button(action: send) {
                     Text("Gönder")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(manualCommandText.trimmingCharacters(in: .whitespaces).isEmpty ? Color.white.opacity(0.08) : Color.cyan)
-                        )
-                        .foregroundColor(manualCommandText.trimmingCharacters(in: .whitespaces).isEmpty ? .gray : .black)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(trimmed.isEmpty ? Color.white.opacity(0.08) : Color.cyan))
+                        .foregroundColor(trimmed.isEmpty ? .gray : .black)
                 }
-                .disabled(manualCommandText.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(trimmed.isEmpty)
             }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(samples, id: \.self) { sample in
+                        Button(sample) { text = sample }
+                            .font(.caption2)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.white.opacity(0.08)))
+                            .foregroundColor(.cyan)
+                    }
+                }
+            }
+
+            Text("Ses yolu: \(speech.activeAudioRoute)")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 16).fill(cardBackground))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(borderColor, lineWidth: 1))
+        .card(border: speech.isListening ? Color.cyan.opacity(0.5) : Color.white.opacity(0.08))
     }
 
-    // MARK: - Last Operation Diagnostic Card
+    private func send() {
+        guard !trimmed.isEmpty else { return }
+        let command = trimmed
+        text = ""
+        fieldFocused = false
+        coordinator.submitManualCommand(command)
+    }
+}
 
-    @ViewBuilder
-    private var lastDiagnosticCard: some View {
-        if let diag = coordinator.lastDiagnostic {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Image(systemName: diag.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundColor(diag.succeeded ? .green : .orange)
-                    Text("Son İşlem Teşhisi")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.white)
-                    Spacer()
+// MARK: - (c) Son İşlem Teşhisi
+
+private struct DiagnosticBlock: View {
+    @EnvironmentObject private var coordinator: JarvisCoordinator
+    @State private var showFeed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                BlockTitle(text: "Son İşlem Teşhisi", icon: "stethoscope")
+                Spacer()
+                if let diag = coordinator.lastDiagnostic {
                     Text(diag.succeeded ? "Başarılı" : "Hata")
                         .font(.caption2.bold())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(diag.succeeded ? Color.green.opacity(0.22) : Color.orange.opacity(0.22)))
+                        .background(Capsule().fill((diag.succeeded ? Color.green : Color.orange).opacity(0.22)))
                         .foregroundColor(diag.succeeded ? .green : .orange)
                 }
-
-                diagnosticRow(label: "Metin", value: diag.inputText)
-                diagnosticRow(label: "Hedef / Query", value: "\(diag.detectedTargetApp) • \(diag.detectedQuery)")
-                diagnosticRow(label: "URL", value: diag.openedURL)
-                diagnosticRow(label: "Sonuç", value: diag.statusDetail)
             }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.09)))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14)
-                    .stroke(diag.succeeded ? Color.green.opacity(0.35) : Color.orange.opacity(0.45), lineWidth: 1)
-            )
+
+            if let diag = coordinator.lastDiagnostic {
+                DiagnosticRow(label: diag.source.rawValue, value: diag.inputText)
+                DiagnosticRow(label: "target_app", value: diag.detectedTargetApp)
+                DiagnosticRow(label: "query", value: diag.detectedQuery)
+                DiagnosticRow(label: "URL", value: diag.openedURL)
+                DiagnosticRow(label: "Sonuç", value: diag.statusDetail)
+            } else {
+                Text("Henüz komut yok. Sesli komut verin veya yukarıya \"spotifyda tarkan aç\" yazıp Gönder'e basın.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            if let reply = coordinator.entries.first(where: { $0.role == .assistant }) {
+                Divider().overlay(Color.white.opacity(0.08))
+                Text(reply.text).font(.subheadline).foregroundColor(.white)
+                if let image = reply.image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxHeight: 180)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+
+            DisclosureGroup(isExpanded: $showFeed) {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(coordinator.entries) { ConversationRow(entry: $0) }
+                }
+                .padding(.top, 6)
+            } label: {
+                Text("Akış (son \(coordinator.entries.count))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+            }
+            .tint(.secondary)
         }
+        .card(border: borderColor)
     }
 
-    private func diagnosticRow(label: String, value: String) -> some View {
+    private var borderColor: Color {
+        guard let diag = coordinator.lastDiagnostic else { return Color.white.opacity(0.08) }
+        return diag.succeeded ? Color.green.opacity(0.35) : Color.orange.opacity(0.45)
+    }
+}
+
+private struct DiagnosticRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
         HStack(alignment: .top, spacing: 6) {
-            Text("\(label):")
+            Text(label)
                 .font(.caption2.weight(.semibold))
                 .foregroundColor(.secondary)
-                .frame(width: 78, alignment: .leading)
+                .frame(width: 74, alignment: .leading)
             Text(value)
                 .font(.caption2.monospaced())
                 .foregroundColor(.white)
-                .lineLimit(2)
-            Spacer(minLength: 0)
+                .lineLimit(3)
+                .textSelection(.enabled)
         }
     }
+}
 
-    // MARK: - Live Command / Response Feed (Max 30 entries)
+// MARK: - (d) Sanal Gözlük / BLE
 
-    private var conversationFeedSection: some View {
+private struct GlassesBlock: View {
+    @EnvironmentObject private var coordinator: JarvisCoordinator
+    @EnvironmentObject private var ble: BLEManager
+    @EnvironmentObject private var speech: SpeechManager
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Canlı Akış (Son \(coordinator.entries.count)/30)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.secondary)
-                    .textCase(.uppercase)
+            HStack(spacing: 10) {
+                Circle().fill(indicatorColor).frame(width: 12, height: 12)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(headline).font(.subheadline.weight(.semibold)).foregroundColor(.white)
+                    Text("\(ble.deviceStatus.statusTitle) • \(ble.deviceStatus.statusDetail)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                }
                 Spacer()
-                if coordinator.speechManager.isSpeaking {
-                    Button("Sesi Sustur") {
-                        coordinator.speechManager.stopSpeaking()
+                if ble.deviceStatus.isRecordingVideo {
+                    Text("REC").font(.caption2.bold())
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Capsule().fill(Color.red)).foregroundColor(.white)
+                }
+                if let code = ble.deviceStatus.lastEventCode {
+                    Text(String(format: "0x%02X", code)).font(.caption.monospaced()).foregroundColor(.cyan)
+                }
+                if !ble.isSimulationMode {
+                    Button { ble.reconnect() } label: { Image(systemName: "arrow.clockwise") }
+                        .foregroundColor(.cyan)
+                        .accessibilityLabel("Yeniden Bağlan")
+                }
+            }
+
+            Toggle(isOn: $ble.isSimulationMode) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Sanal Gözlük Modu").font(.subheadline.weight(.semibold)).foregroundColor(.white)
+                    Text("Açıkken Bluetooth taraması ve yeniden bağlanma tamamen durur").font(.caption2).foregroundColor(.secondary)
+                }
+            }
+            .tint(.purple)
+
+            HStack(spacing: 10) {
+                if ble.isSimulationMode {
+                    actionButton(speech.isListening ? "Durdur ve Çalıştır" : "Sanal Hey Jarvis (0x01)",
+                                 icon: speech.isListening ? "stop.fill" : "waveform", color: .purple) {
+                        coordinator.triggerSimulatedWakeWord()
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.orange)
+                    actionButton("Sanal Görsel AI (0x10)", icon: "eye", color: .orange) {
+                        coordinator.runSimulatedVisualAITest()
+                    }
+                    .disabled(coordinator.isProcessingCommand)
+                } else {
+                    actionButton("Anlık Kare (0x10)", icon: "camera.viewfinder", color: .cyan) {
+                        coordinator.captureInstantFrame()
+                    }
+                    .disabled(coordinator.isProcessingCommand || !ble.connectionState.isConnected)
                 }
             }
 
-            LazyVStack(spacing: 10) {
-                ForEach(coordinator.entries) { entry in
-                    ConversationRow(entry: entry)
+            if let progress = ble.imageTransferProgress {
+                ProgressView(value: progress) {
+                    Text("BLE görüntü akışı %\(Int(progress * 100))").font(.caption2).foregroundColor(.orange)
                 }
+                .tint(.orange)
             }
         }
+        .card(border: ble.isSimulationMode ? Color.purple.opacity(0.5) : Color.white.opacity(0.08))
     }
 
-    // MARK: - Helpers
-
-    private func sendManualCommand() {
-        let text = manualCommandText
-        manualCommandText = ""
-        coordinator.submitManualCommand(text)
+    private func actionButton(_ title: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 10).fill(color.opacity(0.25)))
+                .foregroundColor(.white)
+        }
     }
 
-    private var connectionHeadline: String {
-        if coordinator.bleManager.connectionState.isConnected {
-            return coordinator.bleManager.connectionState.label
-        }
-        if coordinator.bleManager.isSimulationMode {
-            return "Sanal Gözlük Bağlı (Simülasyon)"
-        }
-        return coordinator.bleManager.connectionState.label
+    private var headline: String {
+        if ble.isSimulationMode { return "Sanal Gözlük Bağlı (Simülasyon)" }
+        return ble.connectionState.label
     }
 
-    private var bleIndicatorColor: Color {
-        if coordinator.bleManager.connectionState.isConnected {
-            return .green
-        }
-        if coordinator.bleManager.isSimulationMode {
-            return .purple
-        }
-        switch coordinator.bleManager.connectionState {
+    private var indicatorColor: Color {
+        if ble.isSimulationMode { return .purple }
+        switch ble.connectionState {
         case .connected: return .green
         case .scanning, .connecting, .reconnecting: return .orange
         case .poweredOff, .unauthorized, .disconnected: return .red
@@ -539,44 +435,29 @@ private struct ConversationRow: View {
     let entry: ConversationEntry
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(roleLabel)
-                    .font(.caption2.bold())
-                    .foregroundColor(roleColor)
-
-                if let provider = entry.providerBadge {
-                    badge(provider, color: .cyan)
-                }
-
-                if let action = entry.actionBadge {
-                    badge(action, color: .purple)
-                }
-
+                Text(roleLabel).font(.caption2.bold()).foregroundColor(roleColor)
+                if let provider = entry.providerBadge { badge(provider, color: .cyan) }
+                if let action = entry.actionBadge { badge(action, color: .purple) }
                 Spacer()
-
-                Text(entry.timestamp, style: .time)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+                Text(entry.timestamp, style: .time).font(.caption2).foregroundColor(.secondary)
             }
-
             Text(entry.text)
-                .font(.subheadline)
+                .font(.caption)
                 .foregroundColor(.white)
                 .fixedSize(horizontal: false, vertical: true)
-
             if let image = entry.image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxHeight: 200)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .frame(maxHeight: 140)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
             }
         }
-        .padding(12)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(backgroundColor))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.06), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.08)))
     }
 
     private var roleLabel: String {
@@ -592,14 +473,6 @@ private struct ConversationRow: View {
         case .user: return .cyan
         case .assistant: return .green
         case .system: return .secondary
-        }
-    }
-
-    private var backgroundColor: Color {
-        switch entry.role {
-        case .user: return Color.cyan.opacity(0.10)
-        case .assistant: return Color(white: 0.13)
-        case .system: return Color(white: 0.08)
         }
     }
 

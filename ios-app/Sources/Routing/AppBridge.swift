@@ -49,6 +49,16 @@ final class AppBridge {
         useDirectAppBridge: Bool = true,
         attachedImage: UIImage? = nil
     ) async -> BridgeExecutionResult {
+        // iOS, arka plandaki bir uygulamanın başka uygulama açmasına izin vermez (open() false döner).
+        // Gözlükten gelen "Hey Jarvis" ekran kilitliyken/arka plandayken geldiyse bunu açıkça raporla.
+        guard UIApplication.shared.applicationState == .active else {
+            return BridgeExecutionResult(
+                summary: "KeremMeta arka planda olduğu için iOS başka uygulama açmaya izin vermedi. Uygulamayı öne alıp tekrar deneyin.",
+                openedURL: "-",
+                succeeded: false,
+                statusDetail: "Hata: Uygulama arka planda (iOS kısıtı)"
+            )
+        }
         if useDirectAppBridge {
             return await executeDirect(payload: payload, attachedImage: attachedImage)
         } else {
@@ -67,15 +77,17 @@ final class AppBridge {
             let appScheme: String
             let webFallback: String
             let displayName: String
+            let prompt = payload.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let promptQuery = prompt.isEmpty ? "" : "?q=\(encodeForURLQuery(prompt))"
 
             switch provider {
             case "chatgpt":
                 appScheme = "chatgpt://"
-                webFallback = "https://chatgpt.com"
+                webFallback = "https://chatgpt.com/\(promptQuery)"  // web'de soru hazır doldurulur
                 displayName = "ChatGPT"
             case "claude":
                 appScheme = "claude://"
-                webFallback = "https://claude.ai"
+                webFallback = "https://claude.ai/new\(promptQuery)"
                 displayName = "Claude"
             default:
                 appScheme = "googlegemini://"

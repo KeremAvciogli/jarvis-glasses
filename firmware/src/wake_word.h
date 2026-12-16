@@ -26,4 +26,11 @@ using WakeDetectedFn = void (*)();  // mikrofon task'ından çağrılır
 
 bool wake_word_begin(WakeWordModel* model, WakeDetectedFn onDetected);
 void wake_word_trigger_test();       // algılamayı simüle et (0x01 yolunu uçtan uca test eder)
-void wake_word_poll_test_inputs();   // loop()'tan: seri 'w' / BOOT (GPIO0) -> test tetiği
+void wake_word_poll_test_inputs();   // loop()'tan: BOOT (GPIO0) -> test tetiği (seri 'w' selftest.cpp'de)
+
+struct MicLevel {
+  float rms;        // son karenin RMS'i (int16 ölçeği)
+  int16_t peak;     // son karenin mutlak tepe değeri
+  uint32_t frames;  // okunan toplam kare (I2S akıyor mu?)
+};
+MicLevel wake_word_mic_level();      // self-test için; mikrofon task'ı ile paylaşılan anlık değer
