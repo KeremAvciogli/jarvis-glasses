@@ -2,6 +2,20 @@ import Combine
 import Foundation
 import UIKit
 
+enum SetupStepState {
+    case pending
+    case running
+    case success
+    case warning
+}
+
+struct SetupStepStatus: Identifiable {
+    let id = UUID()
+    let title: String
+    var state: SetupStepState
+    var detail: String
+}
+
 @MainActor
 final class JarvisCoordinator: ObservableObject {
     var bleManager: BLEManager
@@ -15,6 +29,9 @@ final class JarvisCoordinator: ObservableObject {
     @Published var entries: [ConversationEntry] = []
     @Published var isProcessingCommand: Bool = false
     @Published var activeTemporaryProvider: AIProvider? = nil
+    @Published var setupSteps: [SetupStepStatus] = []
+    @Published var isRunningOneTapSetup: Bool = false
+    @Published var oneTapSetupCompleted: Bool = false
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -79,6 +96,91 @@ final class JarvisCoordinator: ObservableObject {
 
         speechManager.onError = { [weak self] message in
             self?.appendEntry(role: .system, text: message, actionBadge: "Ses")
+        }
+    }
+
+    // MARK: - One-Tap Automatic Setup & Self-Test
+
+    func runOneTapSetup() {
+        guard !isRunningOneTapSetup else { return }
+        Task {
+            isRunningOneTapSetup = true
+            oneTapSetupCompleted = false
+            defer { isRunningOneTapSetup = false }
+
+            setupSteps = [
+                SetupStepStatus(title: "1. Mikrofon ve Türkçe Konuşma İzni", state: .running, detail: "İzinler isteniyor..."),
+                SetupStepStatus(title: "2. BLE & Sanal Gözlük Bağlantısı", state: .pending, detail: "Bekleniyor"),
+                SetupStepStatus(title: "3. Kestirmesiz Doğrudan Uygulama Köprüsü", state: .pending, detail: "Bekleniyor"),
+                SetupStepStatus(title: "4. BLE JPEG + CRC-16 Protokol Testi", state: .pending, detail: "Bekleniyor"),
+                SetupStepStatus(title: "5. Türkçe Sesli Onay", state: .pending, detail: "Bekleniyor")
+            ]
+
+            // Adım 1: Mikrofon & Konuşma Tanıma izinleri
+            await speechManager.requestPermissions()
+            if speechManager.microphoneAuthorized && speechManager.speechAuthorized {
+                setupSteps[0].state = .success
+                setupSteps[0].detail = "Mikrofon ve Türkçe konuşma tanıma hazır"
+            } else {
+                setupSteps[0].state = .warning
+                setupSteps[0].detail = "Eksik izin var (Ayarlar'dan açabilirsiniz)"
+            }
+
+            // Adım 2: BLE başlat; fiziksel gözlük bağlı değilse Sanal Gözlük Modunu aç
+            setupSteps[1].state = .running
+            setupSteps[1].detail = "Kerem_Meta_BLE kontrol ediliyor..."
+            bleManager.startAutoConnect()
+            try? await Task.sleep(nanoseconds: 350_000_000)
+
+            if bleManager.connectionState.isConnected {
+                setupSteps[1].state = .success
+                setupSteps[1].detail = "Fiziksel Kerem_Meta_BLE bağlı"
+            } else {
+                bleManager.isSimulationMode = true
+                setupSteps[1].state = .success
+                setupSteps[1].detail = "Fiziksel gözlük yok → Sanal Gözlük Modu açıldı"
+            }
+
+            // Adım 3: Kestirmesiz Doğrudan Mod aktif
+            setupSteps[2].state = .running
+            settings.useDirectAppBridge = true
+            setupSteps[2].state = .success
+            setupSteps[2].detail = "Doğrudan URL Scheme modu aktif (kestirme gerekmez)"
+
+            // Adım 4: Örnek JPEG ile BLEImagePacketizer -> BLEImageAssembler -> CRC-16 doğrulaması
+            setupSteps[3].state = .running
+            setupSteps[3].detail = "Paketleme ve CRC-16 test ediliyor..."
+            let sampleJPEG = BLEImagePacketizer.makeSampleSimulationJPEG()
+            let packets = BLEImagePacketizer.packetize(jpegData: sampleJPEG, mtu: 247)
+            let verifier = BLEImageAssembler()
+            var verifiedResult: AssembledImageResult? = nil
+            for pkt in packets {
+                if case .completed(let res) = verifier.processPacket(pkt) {
+                    verifiedResult = res
+                }
+            }
+            if let res = verifiedResult, res.crcVerified {
+                let crcHex = String(format: "0x%04X", res.crc16)
+                setupSteps[3].state = .success
+                setupSteps[3].detail = "\(res.receivedSize) B • \(res.packetCount) paket • CRC \(crcHex) OK"
+            } else {
+                setupSteps[3].state = .warning
+                setupSteps[3].detail = "Protokol doğrulaması başarısız"
+            }
+
+            // Adım 5: Türkçe sesli onay
+            setupSteps[4].state = .running
+            let readyMessage = "Kerem Meta hazır, komut verebilirsin"
+            speechManager.speak(readyMessage)
+            setupSteps[4].state = .success
+            setupSteps[4].detail = "\"\(readyMessage)\" seslendirildi"
+
+            oneTapSetupCompleted = true
+            appendEntry(
+                role: .assistant,
+                text: "Tek tıkla kurulum tamamlandı. \(readyMessage).",
+                actionBadge: "Hazır"
+            )
         }
     }
 
@@ -147,9 +249,10 @@ final class JarvisCoordinator: ObservableObject {
                     let summary = appBridge.execute(
                         payload: payload,
                         shortcutName: settings.shortcutName,
+                        useDirectAppBridge: settings.useDirectAppBridge,
                         attachedImage: frame.image
                     )
-                    respond(summary, image: frame.image, providerBadge: provider.shortBadge, actionBadge: "Jarvis_Router")
+                    respond(summary, image: frame.image, providerBadge: provider.shortBadge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Jarvis_Router")
                 }
             } catch {
                 appendEntry(role: .system, text: "Sanal Görsel AI testi başarısız: \(error.localizedDescription)", actionBadge: "Hata")
@@ -250,7 +353,11 @@ final class JarvisCoordinator: ObservableObject {
             await executeVisualAI(prompt: prompt, rawCommand: command, provider: provider, isTemporary: isTemp)
 
         case .appAction(let payload):
-            let statusText = appBridge.execute(payload: payload, shortcutName: settings.shortcutName)
+            let statusText = appBridge.execute(
+                payload: payload,
+                shortcutName: settings.shortcutName,
+                useDirectAppBridge: settings.useDirectAppBridge
+            )
             respond(statusText, actionBadge: payload.targetApp)
 
         case .aiChat(let prompt, let provider, let isTemp):
@@ -292,9 +399,10 @@ final class JarvisCoordinator: ObservableObject {
                 let summary = appBridge.execute(
                     payload: payload,
                     shortcutName: settings.shortcutName,
+                    useDirectAppBridge: settings.useDirectAppBridge,
                     attachedImage: frame.image
                 )
-                respond(summary, image: frame.image, providerBadge: badge, actionBadge: "Kestirme")
+                respond(summary, image: frame.image, providerBadge: badge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Kestirme")
             }
         } catch {
             respond("Görsel işlem başarısız: \(error.localizedDescription)", providerBadge: badge, actionBadge: "Hata")
@@ -331,8 +439,12 @@ final class JarvisCoordinator: ObservableObject {
                 rawCommand: rawCommand,
                 hasImage: false
             )
-            let summary = appBridge.execute(payload: payload, shortcutName: settings.shortcutName)
-            respond(summary, providerBadge: badge, actionBadge: "Kestirme")
+            let summary = appBridge.execute(
+                payload: payload,
+                shortcutName: settings.shortcutName,
+                useDirectAppBridge: settings.useDirectAppBridge
+            )
+            respond(summary, providerBadge: badge, actionBadge: settings.useDirectAppBridge ? "Doğrudan" : "Kestirme")
         }
     }
 

@@ -5,6 +5,7 @@ import Foundation
 final class SettingsStore: ObservableObject {
     private enum Keys {
         static let defaultAI = "keremmeta.defaultAI"
+        static let useDirectAppBridge = "keremmeta.bridge.useDirectAppBridge"
         static let customAIBaseURL = "keremmeta.customAI.baseURL"
         static let customAIModel = "keremmeta.customAI.model"
         static let customAIAPIKeyAccount = "keremmeta.customAI.apiKey"
@@ -16,6 +17,12 @@ final class SettingsStore: ObservableObject {
     @Published var defaultAIProvider: AIProvider {
         didSet {
             UserDefaults.standard.set(defaultAIProvider.rawValue, forKey: Keys.defaultAI)
+        }
+    }
+
+    @Published var useDirectAppBridge: Bool {
+        didSet {
+            UserDefaults.standard.set(useDirectAppBridge, forKey: Keys.useDirectAppBridge)
         }
     }
 
@@ -58,6 +65,12 @@ final class SettingsStore: ObservableObject {
     init() {
         let savedProvider = UserDefaults.standard.string(forKey: Keys.defaultAI) ?? AIProvider.gemini.rawValue
         self.defaultAIProvider = AIProvider(rawValue: savedProvider) ?? .gemini
+
+        if UserDefaults.standard.object(forKey: Keys.useDirectAppBridge) == nil {
+            self.useDirectAppBridge = true
+        } else {
+            self.useDirectAppBridge = UserDefaults.standard.bool(forKey: Keys.useDirectAppBridge)
+        }
 
         self.customAIBaseURL = UserDefaults.standard.string(forKey: Keys.customAIBaseURL)
             ?? "https://api.openai.com/v1"

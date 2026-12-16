@@ -65,24 +65,35 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 2. Jarvis_Router Shortcut & Audio
+    // MARK: - 2. Direct Bridge / Jarvis_Router Shortcut & Audio
 
     private var shortcutAndAudioSection: some View {
         Section {
-            TextField("Ana Kestirme Adı", text: $coordinator.settings.shortcutName)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+            Toggle("Kestirmesiz Doğrudan Mod (Önerilen)", isOn: $coordinator.settings.useDirectAppBridge)
+                .tint(.cyan)
+
+            Text(coordinator.settings.useDirectAppBridge
+                 ? "Aktif: Hiçbir iOS Kestirmesi kurmadan Gemini, ChatGPT, Claude, WhatsApp, Spotify ve Haritalar doğrudan URL Scheme ile açılır."
+                 : "Kapalı: Komutlar `Jarvis_Router` iOS Kestirmesine (Alarm / Notlar / Ev Otomasyonu dahil) gönderilir.")
+                .font(.caption)
+                .foregroundColor(.secondary)
 
             Toggle("Yanıtları Kulaklığa Sesli Oku (tr-TR)", isOn: $coordinator.settings.autoSpeakResponses)
 
-            Button {
-                coordinator.testMasterShortcut()
-            } label: {
-                Label("Jarvis_Router Kestirmesini Test Et", systemImage: "play.circle.fill")
-                    .foregroundColor(.cyan)
+            if !coordinator.settings.useDirectAppBridge {
+                TextField("Ana Kestirme Adı", text: $coordinator.settings.shortcutName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                Button {
+                    coordinator.testMasterShortcut()
+                } label: {
+                    Label("Jarvis_Router Kestirmesini Test Et", systemImage: "play.circle.fill")
+                        .foregroundColor(.cyan)
+                }
             }
         } header: {
-            Text("Jarvis_Router Kestirmesi ve Ses")
+            Text("Uygulama Köprüsü ve Ses")
         }
     }
 

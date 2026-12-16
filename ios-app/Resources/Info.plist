@@ -60,15 +60,15 @@
 	</dict>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
-		<string>shortcuts</string>
+		<string>googlegemini</string>
+		<string>chatgpt</string>
+		<string>claude</string>
 		<string>whatsapp</string>
 		<string>spotify</string>
 		<string>comgooglemaps</string>
 		<string>maps</string>
 		<string>tel</string>
-		<string>chatgpt</string>
-		<string>claude</string>
-		<string>googleapp</string>
+		<string>shortcuts</string>
 	</array>
 </dict>
 </plist>

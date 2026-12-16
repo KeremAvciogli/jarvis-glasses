@@ -11,6 +11,7 @@ struct DashboardView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
+                    oneTapSetupCard
                     connectionAndStatusCards
                     simulationModeCard
                     actionButtonsSection
@@ -49,6 +50,99 @@ struct DashboardView: View {
                 .fill(coordinator.activeTemporaryProvider != nil ? Color.orange.opacity(0.25) : Color.cyan.opacity(0.2))
         )
         .foregroundColor(coordinator.activeTemporaryProvider != nil ? .orange : .cyan)
+    }
+
+    // MARK: - One-Tap Automatic Setup Card
+
+    private var oneTapSetupCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                coordinator.runOneTapSetup()
+            } label: {
+                HStack(spacing: 10) {
+                    if coordinator.isRunningOneTapSetup {
+                        ProgressView()
+                            .tint(.black)
+                    } else {
+                        Image(systemName: coordinator.oneTapSetupCompleted ? "checkmark.seal.fill" : "wand.and.stars")
+                            .font(.headline)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Tek Tıkla Her Şeyi Kur & Hazırla")
+                            .font(.subheadline.bold())
+                        Text("İzinler • Sanal Gözlük • Doğrudan Köprü • CRC-16 Testi")
+                            .font(.caption2)
+                            .opacity(0.85)
+                    }
+
+                    Spacer()
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold())
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 13)
+                .frame(maxWidth: .infinity)
+                .background(
+                    LinearGradient(
+                        colors: coordinator.oneTapSetupCompleted
+                            ? [Color.green, Color.cyan]
+                            : [Color.cyan, Color(red: 0.15, green: 0.55, blue: 0.95)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .foregroundColor(.black)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            .disabled(coordinator.isRunningOneTapSetup)
+
+            if !coordinator.setupSteps.isEmpty {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(coordinator.setupSteps) { step in
+                        HStack(alignment: .top, spacing: 8) {
+                            stepIcon(for: step.state)
+                                .frame(width: 18, height: 18)
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(step.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.white)
+                                Text(step.detail)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 12).fill(cardBackground))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(borderColor, lineWidth: 1))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stepIcon(for state: SetupStepState) -> some View {
+        switch state {
+        case .pending:
+            Image(systemName: "circle")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        case .running:
+            ProgressView()
+                .scaleEffect(0.7)
+        case .success:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundColor(.green)
+        case .warning:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundColor(.orange)
+        }
     }
 
     // MARK: - BLE & Glasses Status Cards
