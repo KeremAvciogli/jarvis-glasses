@@ -19,13 +19,13 @@ final class JarvisCoordinator: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     init(
-        bleManager: BLEManager = BLEManager(),
-        speechManager: SpeechManager = SpeechManager(),
-        settings: SettingsStore = SettingsStore()
+        bleManager: BLEManager? = nil,
+        speechManager: SpeechManager? = nil,
+        settings: SettingsStore? = nil
     ) {
-        self.bleManager = bleManager
-        self.speechManager = speechManager
-        self.settings = settings
+        self.bleManager = bleManager ?? BLEManager()
+        self.speechManager = speechManager ?? SpeechManager()
+        self.settings = settings ?? SettingsStore()
 
         bindCallbacks()
         appendEntry(
